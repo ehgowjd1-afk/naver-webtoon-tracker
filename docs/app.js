@@ -644,7 +644,8 @@ function selectGroup(g){
   selectSrc(srcs[0]);
 }
 function selectSrc(k){
-  src=k; fMode="all"; sMode=((SOURCES[k].caps.revenue||SOURCES[k].caps.revchange||SOURCES[k].caps.cohort)&&SOURCES[k].sorts[0]&&SOURCES[k].sorts[0][0])?SOURCES[k].sorts[0][0]:"rank"; query="";
+  src=k; fMode="all";
+  if(!SAPP && GROUPS[0][2].includes(k)) ensureSApp().then(()=>{ if(src===k && !document.querySelector("#board .empty")) renderView(); });   // 연령 뱃지용 — 탭이 아직 '불러오는 중'이면 그 탭이 다 불러온 뒤 그릴 때 붙음 sMode=((SOURCES[k].caps.revenue||SOURCES[k].caps.revchange||SOURCES[k].caps.cohort)&&SOURCES[k].sorts[0]&&SOURCES[k].sorts[0][0])?SOURCES[k].sorts[0][0]:"rank"; query="";
   document.querySelectorAll("#srcnav .src").forEach(b=>b.setAttribute("aria-selected", b.dataset.src===k));
   document.getElementById("wsel").style.display=(k==="app"&&WEEKS.length>1)?"":"none";
   document.getElementById("gwsel").style.display=(k==="appgenre"&&AGEN_IDX&&AGEN_IDX.weeks.length>1)?"":"none";
@@ -1012,6 +1013,7 @@ function sageIndex(){
     if(!o || (o.bk&&!bk) || (o.bk===bk&&it.r<o.r)) e[g]={r:it.r,bk}; }
   return SAGEIDX=idx;
 }
+const isNaverSrc = () => GROUPS[0][2].includes(src);   // 네이버웹툰 묶음(앱 주간·장르·요일별·매출·신작·완결…)
 function ageBadge(name){
   const ix=sageIndex(), e=ix&&ix[normName(name)]; if(!e) return "";
   const best=Math.min(...Object.values(e).map(x=>x.r)), tops=AGE_ORDER.filter(g=>e[g]&&e[g].r===best);
@@ -1037,7 +1039,7 @@ function badgeHtml(d){
   if(b.includes("완결")) h+=`<span class="badge b-fin">완결</span>`;
   if(b.includes("휴재")) h+=`<span class="badge b-rest">휴재</span>`;
   if(b.includes("UP")) h+=`<span class="badge b-up">UP</span>`;
-  if(src==="weekday") h+=ageBadge(d.name);   // 시리즈 앱 연령별 순위에서 가장 높은 연령·성별
+  if(isNaverSrc()) h+=ageBadge(d.name);   // 시리즈 앱 연령별 순위에서 가장 높은 연령·성별 — 네이버웹툰 탭 전부(2026-12-03, 전엔 요일별만)
   if(b.includes("19금")) h+=`<span class="badge b-adult">19금</span>`;
   if(b.includes("매일무료")) h+=`<span class="badge b-free">매일무료</span>`;
   if(b.includes("18세")) h+=`<span class="badge b-adult">18세</span>`;
@@ -1251,6 +1253,7 @@ function crossBasisHtml(d, isSeries){
     if(AGEN&&AGEN.charts) for(const g in AGEN.charts){ const r=findRank(AGEN.charts[g],false)||findRank(AGEN.charts[g],true); if(r) E.push([`앱 장르 주간 ${g}`, `agen_${g}`, r]); }   // 상세 열 때 불러옴(ensureAgenHist)
     if(APPWD&&APPWD.tabs) for(const [w,wl] of APPWD_SUBS){ const r=findRank(APPWD.tabs[w],true); if(r) E.push([`요일 앱 ${wl}`, `awd_${w}`, r]); }
     for(const [w,wl] of WEEKDAYS){ const r=findRank(WEEKDAY.web&&WEEKDAY.web[w],true); if(r) E.push([`요일 웹 ${wl}`, `wd_web_${w}`, r]); }
+    const ae=(sageIndex()||{})[normName(d.name)]; if(ae) for(const g of AGE_ORDER) if(ae[g]) E.push([`시리즈 앱 ${g}${ae[g].bk?" (단행본)":""}`, "sage_"+g, ae[g].r]);   // 시리즈 앱 연령별 100위(오늘)
   }
   if(!E.length) return "";
   const rows=E.map(([label,key,rank])=>{
@@ -1288,7 +1291,7 @@ function openModal(d){
     <a class="mlink" href="${url}" target="_blank" rel="noopener noreferrer">네이버에서 작품 보기 →</a>`;
   document.getElementById("modal").hidden=false;
   const myTok=++modalSeq;
-  Promise.all([webtoon?ensureDetails():isSeries?ensureSeriesDetails():Promise.resolve(), ensureHistory(), isSeries?Promise.resolve():ensureAppWd(), isSeries?Promise.resolve():ensureAgenHist()]).then(()=>{
+  Promise.all([webtoon?ensureDetails():isSeries?ensureSeriesDetails():Promise.resolve(), ensureHistory(), isSeries?Promise.resolve():ensureAppWd(), isSeries?Promise.resolve():ensureAgenHist(), isSeries?Promise.resolve():ensureSApp()]).then(()=>{
     if(modalSeq!==myTok) return;
     const el=document.getElementById("mdetail");
     if(webtoon && el) el.innerHTML = (DETAILS[d.id]?detailHtml(DETAILS[d.id], d.name, d.id):'<div class="mloading">상세 정보 없음</div>');
