@@ -20,9 +20,18 @@ function nodesOf(xml) {
     return { cls: ((n.match(/class="([^"]*)"/) || [])[1] || "").split(".").pop(), d: zw((n.match(/content-desc="([^"]*)"/) || [])[1]), t: zw((n.match(/ text="([^"]*)"/) || [])[1]), b };
   });
 }
+// 알림창이 내려와 앱을 가리면 화면 맨 위 창이 systemui → 알림창을 닫고 다시 읽음.
+// 2026-12-03 '저속 충전' 알림창이 앱을 가려 요일별 매일+가 27개에서 끊기고 월~금 탭을 못 찾음(잠금 화면도 systemui지만 닫아도 그대로라 마지막엔 그냥 돌려줌)
+const coveredBySystemUI = (x) => /package="com\.android\.systemui"/.test((x.match(/<node [^>]*>/) || [""])[0]);
 function dump() {
   for (let i = 0; i < 4; i++) {
-    try { adb("shell", "uiautomator", "dump", "/sdcard/wt_ui.xml"); const x = adb("exec-out", "cat", "/sdcard/wt_ui.xml"); if (x.includes("<hierarchy")) return nodesOf(x); } catch (e) {}
+    try {
+      adb("shell", "uiautomator", "dump", "/sdcard/wt_ui.xml"); const x = adb("exec-out", "cat", "/sdcard/wt_ui.xml");
+      if (x.includes("<hierarchy")) {
+        if (i < 3 && coveredBySystemUI(x)) { log("  알림창이 앱을 가림 — 닫고 다시 읽음"); adb("shell", "cmd", "statusbar", "collapse"); wait(1500); continue; }
+        return nodesOf(x);
+      }
+    } catch (e) {}
     wait(800);
   }
   throw new Error("화면 읽기(uiautomator dump) 실패");

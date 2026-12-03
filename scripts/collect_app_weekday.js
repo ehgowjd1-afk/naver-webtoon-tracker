@@ -119,37 +119,23 @@ function updateHistory(tabs) {
   if (!FORCE && !ONLY.length && KEYS.every((k) => (prev.tabDates || {})[k] === TODAY)) { log("오늘 다 받음 — 건너뜀"); return; }
   try { P.ensureReady(); } catch (e) { log("건너뜀:", e.message); return; }
   // 정렬은 탭마다 따로 기억됨(전체 탭만 '알아서 딱!'인 식) → 탭마다 인기순으로 바꿔 읽고, 바꾼 탭은 끝나고 원래 정렬로 되돌림
-  const tabs = {}, changed = [];
+  const tabs = {}, changed = [], bad = new Set();
+  // 전에 받은 같은 목록보다 크게(60% 미만) 짧으면 화면이 가려져 끊긴 것으로 봄(2026-12-03 매일+ 27개, 전날 278)
+  const prevLen = (k) => ((prev.tabs || {})[k] || []).length;
+  const tooShort = (k, n) => prevLen(k) >= 20 && n < prevLen(k) * 0.6;
+  const todo = TABS.filter(([k]) => !ONLY.length || ONLY.includes(k));
+  const runTab = (key, label) => { try { doTab(key, label); } catch (e) { log(`  [${label}] 실패: ${e.message}`); bad.add(key); } };
   try {
     openHome();
-    for (const [key, label] of TABS) {
-      if (ONLY.length && !ONLY.includes(key)) continue;
-      try {
-        toTop();
-        if (!selectTab(label)) { log(`  [${label}] 탭을 못 찾음`); continue; }
-        const orig = sortLabel(dump());
-        const lists = {}, ends = {};   // 정렬별로 읽은 목록·끝난 이유
-        const read = (so) => {
-          if (sortLabel(dump()) !== so) { if (!setSort(so)) { log(`  [${label}] 정렬을 ${so}으로 못 바꿈(지금: ${sortLabel(dump()) || "?"})`); return null; } toTop(); }
-          const list = scrapeTab(key === "all" ? ALL_MAX : Infinity); ends[so] = lastEnd;
-          log(`  [${label} · ${so}] ${list.length}개 · 1~3위 ${list.slice(0, 3).map((x) => x.t).join(", ")}`);
-          return list;
-        };
-        for (const so of SORTS) { const l = read(so); if (l) lists[so] = l; }
-        // 한 탭은 정렬만 다르고 작품은 같음 → 어느 정렬만 3개 이상 짧으면(스크롤이 중간에 끊김) 한 번 더 읽어 긴 쪽을 씀.
-        // 2026-10-24 목요 인기순이 100에서 끊겨 101~114위가 빠짐(여성·남성은 114). 같은 탭 다른 정렬이 없을 때만 전에 받은 같은 목록 길이와 비교
-        // (정렬끼리 개수가 같으면 작품이 실제로 빠진 것 — 2026-10-31 월요 125→122는 세 정렬·다시 읽기 모두 122)
-        if (key !== "all") for (const so of Object.keys(lists)) {
-          const lens = Object.values(lists).map((l) => l.length);
-          const want = lens.length > 1 ? Math.max(...lens) : Math.max(lens[0], ((prev.tabs || {})[key + SORT_KEYS[so]] || []).length);
-          if (want - lists[so].length < 3) continue;
-          log(`  [${label} · ${so}] ${lists[so].length}개로 짧음(기대 ${want}, 끝난 이유: ${ends[so]}) — 한 번 더 읽음`);
-          const again = read(so);
-          if (again && again.length > lists[so].length) lists[so] = again;
-        }
-        for (const so in lists) if (lists[so].length >= 10) tabs[key + SORT_KEYS[so]] = lists[so];
-        if (orig && orig !== sortLabel(dump())) changed.push([label, orig]);   // 끝나고 원래 정렬로
-      } catch (e) { log(`  [${label}] 실패: ${e.message}`); }
+    for (const [key, label] of todo) runTab(key, label);
+    // 못 찾은 탭·정렬을 못 바꾼 탭·크게 짧은 탭은 끝나기 전에 화면을 정리하고 한 번 더(긴 쪽을 씀)
+    const again = todo.filter(([k]) => bad.has(k));
+    if (again.length) {
+      log(`  다시 받기: ${again.map(([, l]) => l).join(", ")}`);
+      bad.clear();
+      try { adb("shell", "cmd", "statusbar", "collapse"); } catch (e) {}
+      P.back(); wait(1000); openHome();
+      for (const [key, label] of again) runTab(key, label);
     }
   } catch (e) { log("실패:", e.message); }
   finally {
@@ -158,6 +144,10 @@ function updateHistory(tabs) {
     }
     P.finish();
   }
+  // 다시 받아도 크게 짧은 목록은 저장하지 않음(전에 받은 것 유지 — 그 목록 날짜는 그대로 남아 빠진 게 보임)
+  for (const k of Object.keys(tabs)) if (tooShort(k, tabs[k].length)) { log(`  ⚠ [${k}] ${tabs[k].length}개(전에 ${prevLen(k)}개) — 화면이 가려져 끊긴 듯해 저장 안 함`); delete tabs[k]; }
+  const missing = todo.flatMap(([k]) => SORTS.map((so) => k + SORT_KEYS[so])).filter((k) => !tabs[k]);
+  if (missing.length) log(`  ⚠ 못 받은 목록 ${missing.length}개: ${missing.join(", ")} — 다시: node scripts/collect_app_weekday.js --push --tabs=${[...new Set(missing.map((k) => k.replace(/_[fm]$/, "")))].join(",")}`);
   if (!Object.keys(tabs).length) { log("받은 탭 없음"); return; }
 
   const lookup = readJSON(path.join(OUT, "lookup.json"), { id: {}, name: {} });
@@ -174,4 +164,33 @@ function updateHistory(tabs) {
   updateHistory(tabs);
   try { log("신작 18주 추적", JSON.stringify(require("./lib/app_newtrack.cjs").update(OUT, TODAY))); } catch (e) { log("신작 추적 실패:", e.message); }
   if (PUSH) P.pushPaths(ROOT, ["docs/data/app_weekday.json", "docs/data/app_weekday_history.json", "docs/data/app_weekday_newtrack.json"], `local: 앱 요일별 인기순(폰) ${TODAY}`);
+
+  function doTab(key, label) {
+    toTop();
+    if (!selectTab(label)) { log(`  [${label}] 탭을 못 찾음`); bad.add(key); return; }
+    const orig = sortLabel(dump());
+    const lists = {}, ends = {};   // 정렬별로 읽은 목록·끝난 이유
+    const read = (so) => {
+      if (sortLabel(dump()) !== so) { if (!setSort(so)) { log(`  [${label}] 정렬을 ${so}으로 못 바꿈(지금: ${sortLabel(dump()) || "?"})`); return null; } toTop(); }
+      const list = scrapeTab(key === "all" ? ALL_MAX : Infinity); ends[so] = lastEnd;
+      log(`  [${label} · ${so}] ${list.length}개 · 1~3위 ${list.slice(0, 3).map((x) => x.t).join(", ")}`);
+      return list;
+    };
+    for (const so of SORTS) { const l = read(so); if (l) lists[so] = l; }
+    // 한 탭은 정렬만 다르고 작품은 같음 → 어느 정렬만 3개 이상 짧으면(스크롤이 중간에 끊김) 한 번 더 읽어 긴 쪽을 씀.
+    // 2026-10-24 목요 인기순이 100에서 끊겨 101~114위가 빠짐(여성·남성은 114). 같은 탭 다른 정렬이 없을 때만 전에 받은 같은 목록 길이와 비교
+    // (정렬끼리 개수가 같으면 작품이 실제로 빠진 것 — 2026-10-31 월요 125→122는 세 정렬·다시 읽기 모두 122)
+    if (key !== "all") for (const so of Object.keys(lists)) {
+      const lens = Object.values(lists).map((l) => l.length);
+      const want = lens.length > 1 ? Math.max(...lens) : Math.max(lens[0], ((prev.tabs || {})[key + SORT_KEYS[so]] || []).length);
+      if (want - lists[so].length < 3) continue;
+      log(`  [${label} · ${so}] ${lists[so].length}개로 짧음(기대 ${want}, 끝난 이유: ${ends[so]}) — 한 번 더 읽음`);
+      const again = read(so);
+      if (again && again.length > lists[so].length) lists[so] = again;
+    }
+    // 정렬마다 긴 쪽을 씀(다시 받기 때 먼저 받은 게 더 길면 그대로)
+    for (const so in lists) { const k = key + SORT_KEYS[so]; if (lists[so].length >= 10 && (!tabs[k] || lists[so].length > tabs[k].length)) tabs[k] = lists[so]; }
+    if (SORTS.some((so) => { const k = key + SORT_KEYS[so]; return !tabs[k] || tooShort(k, tabs[k].length); })) bad.add(key);
+    if (orig && orig !== sortLabel(dump()) && !changed.some(([l]) => l === label)) changed.push([label, orig]);   // 끝나고 원래 정렬로(다시 받기 땐 처음 정렬 그대로)
+  }
 })();
