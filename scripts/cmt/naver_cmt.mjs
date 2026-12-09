@@ -61,6 +61,28 @@ export async function fetchSeries(id) {
   return { adult: false, episodes: eps.filter((e) => !seen.has(e.no) && seen.add(e.no)).sort((a, b) => a.no - b.no) };
 }
 
+// 회차 목록 중 fromNo 근처부터 최신까지만 (추가분 갱신 cmt_update 용) — 최신순(DESC)으로 앞 페이지부터 읽다가 fromNo 이하 번호가 나오면 멈춤.
+// 미리보기(유료 선공개 — 나중에 무료) 회차는 1쪽의 chargeFolderArticleList 에만 온다(collect.js·lib latestEpisodes 와 같음). 성인작은 목록이 로그인 필요라 빈 목록(번호는 댓글 수로 찾음).
+// 공개 목록(articleList)의 charge 는 완결 뒤 유료로 바뀐 회차 등(paid) — 무료가 되길 기다릴 회차가 아니고 댓글도 읽히니 미리보기로 치지 않음(10월엔 무료라 공개로 셈)
+export async function fetchSeriesFrom(id, fromNo) {
+  const ref = `https://comic.naver.com/webtoon/list?titleId=${id}`;
+  const url = (p) => `https://comic.naver.com/api/article/list?titleId=${id}&page=${p}&sort=DESC`;
+  let first;
+  try { first = await get(url(1), { referer: ref }); }
+  catch (e) { if (e.status !== 401 && e.status !== 403) throw e; return { adult: true, episodes: [] }; }
+  const eps = [], fold = first.chargeFolderArticleList || [], pv = new Set(fold.map((a) => a.no));
+  const add = (a) => { if (a && a.no != null) eps.push({ no: a.no, label: String(a.subtitle || "").trim(), date: ymd(a.serviceDateDescription), preview: pv.has(a.no), paid: !pv.has(a.no) && !!a.charge }); };
+  const last = (first.pageInfo || {}).totalPages || 1;
+  for (let p = 1, page = first; ; page = await get(url(++p), { referer: ref })) {
+    const list = page.articleList || [];
+    list.forEach(add);
+    if (!list.length || Math.min(...list.map((a) => a.no)) <= fromNo || p >= last) break;
+  }
+  fold.forEach(add);
+  const seen = new Set();
+  return { adult: false, episodes: eps.filter((e) => !seen.has(e.no) && seen.add(e.no)).sort((a, b) => a.no - b.no) };
+}
+
 // 회차별 댓글 수(답글 제외 = activeRootPostCount) — 50회차씩. probe=true 면 댓글이 없는 50칸이 나오면 멈춤(성인작 번호 찾기)
 export async function fetchCounts(id, nos, probe = false) {
   const out = {};
