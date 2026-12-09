@@ -140,6 +140,7 @@ ol.board{list-style:none; margin:0; padding:0; display:flex; flex-direction:colu
 .ttl{font-weight:600; font-size:14.5px; letter-spacing:-.01em; display:flex; align-items:center; gap:7px; flex-wrap:wrap}
 .ttl .name{white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%}
 .auth{font-size:12px; color:var(--faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:1px}
+.rknote{font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px}   /* 앱 랭킹 칸 아래 한 줄(👀 이번 주 N명이 처음 봤어요 …) */
 .badge{font-size:10.5px; font-weight:600; padding:2px 7px; border-radius:6px; letter-spacing:.02em; white-space:nowrap; line-height:1.5}
 .b-streak{background:var(--accent-soft); color:var(--accent-ink)}
 .b-new{background:transparent; color:var(--accent); border:1px solid var(--accent)}

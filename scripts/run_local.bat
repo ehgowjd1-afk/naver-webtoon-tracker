@@ -13,6 +13,8 @@ REM 앱 장르 주간랭킹 100위(USB 연결한 안드로이드 폰 화면 읽�
 "%NODE_EXE%" scripts\collect_app_phone.js --push >> scripts\local_last_run.log 2>&1
 REM 앱 요일별 인기순(전체[인기·여성·남성]·신작·매일+·월~일, 폰 화면) — 사이트 '요일별 > 앱'. 오늘 이미 받았으면 스킵.
 "%NODE_EXE%" scripts\collect_app_weekday.js --push >> scripts\local_last_run.log 2>&1
+REM 앱 「랭킹」 결제 많은·상위 1%·매주 보는(전체·여성·남성)·관심 상승(연재·완결) TOP 50(폰 화면) — 사이트 '앱 랭킹'. 오늘 09시 이후 받았으면 스킵.
+"%NODE_EXE%" scripts\collect_app_rank.js --push >> scripts\local_last_run.log 2>&1
 REM 네이버 시리즈 앱(폰) 코믹스 랭킹(일간·주간·월간 x 6장르 100위)·홈 배너·이벤트 탭 — 사이트 '시리즈 > 앱'·'앱 배너·이벤트'. 오늘 이미 받았으면 스킵.
 "%NODE_EXE%" scripts\collect_series_app.js --push >> scripts\local_last_run.log 2>&1
 REM 성인 다운수는 별도 작업('웹툰 성인수집 재시도')이 하루 여러번 시도(연령확인되면 그때 수집·이미했으면 스킵).

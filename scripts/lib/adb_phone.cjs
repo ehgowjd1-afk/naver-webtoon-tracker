@@ -17,7 +17,8 @@ const log = (...a) => console.log(new Date(Date.now() + 9 * 3600e3).toISOString(
 function nodesOf(xml) {
   return [...xml.matchAll(/<node [^>]*>/g)].map((m) => {
     const n = m[0], b = (n.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) || []).slice(1).map(Number);
-    return { cls: ((n.match(/class="([^"]*)"/) || [])[1] || "").split(".").pop(), d: zw((n.match(/content-desc="([^"]*)"/) || [])[1]), t: zw((n.match(/ text="([^"]*)"/) || [])[1]), b };
+    // rid = 앱이 붙인 화면 요소 이름(Compose testTag, 예 ranking_detail_tab_cookie) · sel = 선택된 탭인지
+    return { cls: ((n.match(/class="([^"]*)"/) || [])[1] || "").split(".").pop(), d: zw((n.match(/content-desc="([^"]*)"/) || [])[1]), t: zw((n.match(/ text="([^"]*)"/) || [])[1]), b, rid: (n.match(/resource-id="([^"]*)"/) || [])[1] || "", sel: / selected="true"/.test(n) };
   });
 }
 // 알림창이 내려와 앱을 가리면 화면 맨 위 창이 systemui → 알림창을 닫고 다시 읽음.
