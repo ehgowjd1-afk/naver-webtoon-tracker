@@ -2,6 +2,10 @@
  *  - 랭킹: 일간·주간·월간 × 전체·순정·BL·드라마·소년·무협, 각 100위. 앱 랭킹은 웹(series.naver.com)·모바일웹과 순위가 다름
  *    (2026-11-12 일간: 앱 재혼 황후·화산귀환·울어 봐 빌어도 좋고… / 웹 화산귀환·별을 품은 소드마스터·일렉시드…) → 폰으로만 얻음.
  *  - 연령별랭킹: 10~50대 × 여성·남성 10개, 각 100위(하루 1번 갱신 — 앱 표시).
+ *  - 웹소설(NOVEL 쪽, 2026-12-10~): 랭킹 일간·주간·월간 × 전체·로맨스·로판·판타지·현판·무협 + 연령별랭킹 10개, 각 100위.
+ *    (앱 웹소설 랭킹엔 '실시간'도 있지만 웹툰과 맞춰 일간·주간·월간만. 앱에 미스터리·라이트노벨·BL 칩은 없음)
+ *    웹툰과 같은 제목(화산귀환 등)이 있어 상품번호·표지가 섞이지 않게 파일을 따로 씀: series_app_novel.json · series_app_novel_history.json(꼴은 웹툰과 같음),
+ *    웹에서 표지를 못 구한 작품 표지는 tn_*.jpg
  *  - 홈 배너(추천 탭 맨 위 슬라이드, 보통 15개)·이벤트 탭 목록: 앱에서만 나옴 → 화면을 잘라 이미지로 저장(처음 본 것만), 날마다 노출 여부를 쌓아 기간을 봄.
  * 저장: docs/data/series_app.json = {date, updated, listDates{기간_장르:날짜}, rank{DAILY|WEEKLY|MONTHLY:{전체장르|순정|BL|드라마|소년|무협:[{r,t,m,b[],dl?,id?,th?}]}}, age{'10대 여성'…'50대 남성':[같은 꼴]},
  *         strips{기간_장르|AGE_연령:랭킹 위 띠 문구}, names{정규화 제목:{id,th}}}
@@ -9,7 +13,7 @@
  *       docs/data/series_app_promo.json = {date, banners{이름:{img,det,info,days[]}}, events{키:{t,sub,left,img,det,info,days[]}}, today{bdate,banners[],edate,events[]}}
  *         info = 눌렀을 때 이벤트 화면 글자 {secs:[{h:구역 제목, works:[{t,b[]}]}], kv:{기간,미션,혜택,주의 사항,참고 사항…}}, det = 그 화면 첫 캡처(bd_/ed_)
  *       docs/data/series_app/ — b_*.jpg 홈 배너 · bd_*.jpg 배너 눌렀을 때 첫 화면 · e_*.jpg 이벤트 칸 · ed_*.jpg 이벤트 눌렀을 때 첫 화면 · th_*.jpg 웹에서 표지를 못 구한 작품(성인 등) 표지
- * node scripts/collect_series_app.js [--push] [--only=rank,age,banner,event] [--force] [--dry]
+ * node scripts/collect_series_app.js [--push] [--only=rank,age,banner,event,nrank,nage] [--force] [--dry]
  */
 const fs = require("fs"), path = require("path"), os = require("os"), crypto = require("crypto");
 const { execFileSync } = require("child_process");
@@ -22,10 +26,11 @@ const IMG = path.join(OUT, "series_app");
 const SPKG = "com.nhn.android.nbooks";
 const args = process.argv.slice(2);
 const PUSH = args.includes("--push"), FORCE = args.includes("--force"), DRY = args.includes("--dry");
-const ONLY = ((args.find((a) => a.startsWith("--only=")) || "").split("=")[1] || "rank,age,banner,event").split(",");
+const ONLY = ((args.find((a) => a.startsWith("--only=")) || "").split("=")[1] || "rank,age,banner,event,nrank,nage").split(",");
 const TODAY = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const PERIODS = [["DAILY", "일간"], ["WEEKLY", "주간"], ["MONTHLY", "월간"]];
 const GENRES = [["전체장르", "전체"], ["순정", "순정"], ["BL", "BL"], ["드라마", "드라마"], ["소년", "소년"], ["무협", "무협"]];
+const NGENRES = [["전체장르", "전체"], ["로맨스", "로맨스"], ["로판", "로판"], ["판타지", "판타지"], ["현판", "현판"], ["무협", "무협"]];   // 웹소설 칩(키는 웹 series.json novel 장르 이름과 같게)
 const AGES = ["10대 여성", "20대 여성", "30대 여성", "40대 여성", "50대 여성", "10대 남성", "20대 남성", "30대 남성", "40대 남성", "50대 남성"];
 const TOPN = 100;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36";
@@ -33,6 +38,7 @@ const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(f, "utf8"))
 const norm = (s) => String(s || "").replace(/\s+/g, "").toLowerCase();
 const hash = (s) => crypto.createHash("sha1").update(s).digest("hex").slice(0, 10);
 const F_RANK = path.join(OUT, "series_app.json"), F_HIST = path.join(OUT, "series_app_history.json"), F_PROMO = path.join(OUT, "series_app_promo.json");
+const F_NRANK = path.join(OUT, "series_app_novel.json"), F_NHIST = path.join(OUT, "series_app_novel_history.json");
 
 /* 화면 캡처 → 칸 잘라 JPEG(lib/crop.ps1). 잘라낸 파일은 docs/data/series_app/ */
 const SHOT = path.join(os.tmpdir(), "series_app_shot.png"), JOBS = path.join(os.tmpdir(), "series_app_jobs.json");
@@ -46,7 +52,7 @@ function crop(jobs) {   // [{x,y,w,h,s,f}] — 마지막 shot()에서 자름
 const has = (f) => fs.existsSync(path.join(IMG, f));
 
 /* 앱 이동 */
-function openApp() {
+function openApp(side = "COMIX") {   // side: COMIX(웹툰) | NOVEL(웹소설) — 위 왼쪽 글자 탭
   adb("shell", "am", "force-stop", SPKG); wait(1000);   // 늘 홈 첫 화면에서 시작(전에 열어 둔 이벤트 화면 등에서 이어지지 않게)
   adb("shell", "monkey", "-p", SPKG, "-c", "android.intent.category.LAUNCHER", "1");
   if (!P.waitFocus(/nbooks\/.*MainActivity/, 20000)) throw new Error("시리즈 앱이 안 열림");
@@ -57,10 +63,12 @@ function openApp() {
     const later = nodes.find((n) => n.t === "다음에 할게요" && n.b.length);
     if (later) { tap(later.b); wait(1500); continue; }
     if (P.dismissPopups(nodes)) continue;
-    const comix = nodes.find((n) => /코믹스 탭/.test(n.d) && n.b.length);
-    if (comix && !/^선택됨/.test(comix.d)) { tap(comix.b); wait(2500); continue; }   // NOVEL 쪽이 열려 있으면 COMIX로
+    const want = nodes.find((n) => (side === "NOVEL" ? /노블 탭/ : /코믹스 탭/).test(n.d) && n.b.length);
+    if (want && !/^선택됨/.test(want.d)) { tap(want.b); wait(2500); continue; }   // 다른 쪽이 열려 있으면 원하는 쪽으로
     break;
   }
+  const sel = dump().find((n) => (side === "NOVEL" ? /노블 탭/ : /코믹스 탭/).test(n.d) && n.b.length);
+  if (!sel || !/^선택됨/.test(sel.d)) throw new Error(`${side === "NOVEL" ? "NOVEL" : "COMIX"} 쪽으로 못 바꿈`);
 }
 function bottomTab(name) {   // 아래 탭: 홈·무료박스·이벤트·검색·보관함
   const n = dump().find((x) => x.d === name && x.cls === "FrameLayout" && x.b.length && x.b[1] > 1900);
@@ -86,8 +94,8 @@ const flingTop = (n = 14) => { for (let i = 0; i < n; i++) swipe(540, 600, 540, 
 // 이벤트 내용(눌렀을 때 화면)을 아직 안 읽은 배너는 두 번째 바퀴에서 그 배너가 올 때까지 밀고, 읽은 직후(다음 자동 넘김 전) 눌러 readDetail
 function readBanners(prev) {
   bottomTab("홈"); topTab("추천"); flingTop(6);
-  const isCen = (n) => n.cls === "View" && n.b.length && n.b[0] >= 20 && n.b[0] <= 80 && n.b[2] - n.b[0] > 800 && n.b[1] > 250 && n.b[1] < 500 && n.d && !/^총 배너/.test(n.d);
-  const ind = (nodes) => { const x = nodes.find((n) => /^총 배너 \d+개 중 \d+번째/.test(n.d)); return x ? x.d.match(/^총 배너 (\d+)개 중 (\d+)번째/).slice(1).map(Number) : null; };
+  const isCen = (n) => n.cls === "View" && n.b.length && n.b[0] >= 20 && n.b[0] <= 80 && n.b[2] - n.b[0] > 800 && n.b[1] > 250 && n.b[1] < 500 && n.d && !/^(총|전체) 배너/.test(n.d);
+  const ind = (nodes) => { const x = nodes.find((n) => /^(?:총|전체) 배너 \d+개 중 \d+번째/.test(n.d)); return x ? x.d.match(/^(?:총|전체) 배너 (\d+)개 중 (\d+)번째/).slice(1).map(Number) : null; };   // 2026-12-10부터 '전체 배너 15개 중 …'
   const I0 = ind(dump()); if (!I0) throw new Error("홈 배너 슬라이드를 못 찾음");
   const total = I0[0], got = new Map();
   for (let k = 0; k < total * 3 && got.size < total; k++) {
@@ -244,7 +252,7 @@ function flagsOf(fl) {
   }
   return row;
 }
-function scrapeRank(needTh) {
+function scrapeRank(needTh, pfx = "th_") {   // pfx: 표지 파일 앞글자(웹툰 th_ · 웹소설 tn_)
   const got = new Map(); let stale = 0, strip = "";
   const done = () => { for (let r = 1; r <= TOPN; r++) if (!got.has(r)) return false; return true; };
   for (let i = 0; i < 60 && stale < 3 && !done(); i++) {
@@ -257,7 +265,7 @@ function scrapeRank(needTh) {
       if (!got.has(row.r)) got.set(row.r, row);
       // 웹에서 표지를 못 구한 작품: 표지가 화면에 다 보이면 잘라 둠(아래 떠 있는 기간 띠·위 장르 칩에 안 가릴 때)
       const k = norm(row.t), w = c.b[2] - c.b[0], h = Math.round(w * 1.4465);
-      if (needTh.has(k) && c.b[1] >= 440 && c.b[1] + h <= 1870) { const f = "th_" + hash(k) + ".jpg"; jobs.push({ x: c.b[0], y: c.b[1], w, h, s: 0.5, f }); needTh.delete(k); }
+      if (needTh.has(k) && c.b[1] >= 440 && c.b[1] + h <= 1870) { const f = pfx + hash(k) + ".jpg"; jobs.push({ x: c.b[0], y: c.b[1], w, h, s: 0.5, f }); needTh.delete(k); }
     }
     if (jobs.length) { shot(); crop(jobs); }
     if (got.size === before) stale++; else stale = 0;
@@ -267,12 +275,12 @@ function scrapeRank(needTh) {
 }
 // 목록 하나 읽기: 고르고(select) 맨 위로 → 앞 목록과 머리 6칸이 같으면(아직 안 바뀜) 한 번 더 고름 → 100위까지
 // st = {lastHead, th: 표지 자를 작품(웹 이름표에 표지 없는 것)}
-function thState(prev, idx) {
-  const needTh = new Set(); const want = (t) => { const k = norm(t); if (!(idx[k] && idx[k].th) && !has("th_" + hash(k) + ".jpg")) needTh.add(k); };
+function thState(prev, idx, pfx = "th_") {
+  const needTh = new Set(); const want = (t) => { const k = norm(t); if (!(idx[k] && idx[k].th) && !has(pfx + hash(k) + ".jpg")) needTh.add(k); };
   for (const p in prev.rank || {}) for (const g in prev.rank[p]) for (const x of prev.rank[p][g]) want(x.t);
   for (const a in prev.age || {}) for (const x of prev.age[a]) want(x.t);
   // 처음 보는 작품도 표지 후보
-  return { lastHead: "", th: { has: (k) => needTh.has(k) || (!(idx[k] && idx[k].th) && !has("th_" + hash(k) + ".jpg")), delete: (k) => needTh.delete(k) } };
+  return { lastHead: "", pfx, th: { has: (k) => needTh.has(k) || (!(idx[k] && idx[k].th) && !has(pfx + hash(k) + ".jpg")), delete: (k) => needTh.delete(k) } };
 }
 function readList(name, select, st) {
   select(); flingTop();
@@ -281,22 +289,22 @@ function readList(name, select, st) {
   if (h && h === st.lastHead) { wait(2500); h = head(); if (h === st.lastHead) { select(); flingTop(); h = head(); } }
   if (h && h === st.lastHead) { log(`  [${name}] 앞 목록과 같음 — 바뀌지 않은 듯해서 건너뜀`); return null; }
   st.lastHead = h;
-  const r = scrapeRank(st.th);
+  const r = scrapeRank(st.th, st.pfx);
   if (r.list.length < 10) { log(`  [${name}] ${r.list.length}개 — 버림`); return null; }
   const miss = []; for (let k = 1; k <= Math.min(TOPN, r.list[r.list.length - 1].r); k++) if (!r.list.some((x) => x.r === k)) miss.push(k);
   log(`  [${name}] ${r.list.length}개${miss.length ? " · 빠진 순위 " + miss.join(",") : ""} · 1~3위 ${r.list.slice(0, 3).map((x) => x.t).join(", ")}`);
   return r;
 }
-function readRanking(st) {
+function readRanking(st, genres = GENRES, tag = "") {   // tag: 로그 앞말(웹소설 '소설 ')
   bottomTab("홈"); topTab("랭킹");
   const rank = {}, strips = {}, dates = {};
   for (const [pk, pl] of PERIODS) {
     rank[pk] = {};
-    for (const [gk, gl] of GENRES) {
+    for (const [gk, gl] of genres) {
       try {
-        const r = readList(`${pl} · ${gl}`, () => { tapText(gl, (n) => n.b[1] > 330 && n.b[1] < 470); tapText(pl, (n) => n.b[1] > 1800); }, st);   // 장르 칩(위에 붙음) · 기간 띠(아래 떠 있음)
+        const r = readList(`${tag}${pl} · ${gl}`, () => { tapText(gl, (n) => n.b[1] > 330 && n.b[1] < 470); tapText(pl, (n) => n.b[1] > 1800); }, st);   // 장르 칩(위에 붙음) · 기간 띠(아래 떠 있음)
         if (r) { rank[pk][gk] = r.list; strips[pk + "_" + gk] = r.strip; dates[pk + "_" + gk] = TODAY; }
-      } catch (e) { log(`  [${pl} · ${gl}] 실패: ${e.message}`); }
+      } catch (e) { log(`  [${tag}${pl} · ${gl}] 실패: ${e.message}`); }
     }
   }
   return { rank, strips, dates };
@@ -314,33 +322,34 @@ function selectAge(label) {
   }
   throw new Error(`'${label}' 칩을 못 찾음`);
 }
-function readAge(st) {
+function readAge(st, tag = "") {
   bottomTab("홈"); topTab("연령별랭킹");
   const age = {}, strips = {}, dates = {};
   for (const label of [AGES[1], AGES[0], ...AGES.slice(2)]) {   // 열면 20대 여성이 골라져 있음 → 10대 여성은 둘째로(못 골랐으면 앞 목록과 같아 걸러짐)
     try {
-      const r = readList("연령 " + label, () => selectAge(label), st);
+      const r = readList(tag + "연령 " + label, () => selectAge(label), st);
       if (r) { age[label] = r.list; strips["AGE_" + label] = r.strip; dates["AGE_" + label] = TODAY; }
-    } catch (e) { log(`  [연령 ${label}] 실패: ${e.message}`); }
+    } catch (e) { log(`  [${tag}연령 ${label}] 실패: ${e.message}`); }
   }
   return { age, strips, dates };
 }
 
 /* 제목 → 시리즈 상품번호·표지: 클라우드가 받는 웹·모바일웹 순위(series.json) → 지난번 이름표 → 시리즈 검색(제목 완전 일치) */
-function nameIndex(prev) {
+function nameIndex(prev, kind = "comic") {   // kind: comic | novel — series.json의 같은 쪽 순위에서만 찾음
   const idx = {}, S = readJSON(path.join(OUT, "series.json"), {});
   const realTh = (th) => (th && !/19over|noimg/.test(th) ? th : "");   // 웹 성인작 표지는 '19' 가림 그림 → 없는 셈 치고 앱 화면에서 자름
-  for (const pf of ["web", "mobile"]) for (const c in ((S.comic || {})[pf] || {})) for (const p in S.comic[pf][c]) for (const x of S.comic[pf][c][p]) {
+  for (const pf of ["web", "mobile"]) for (const c in ((S[kind] || {})[pf] || {})) for (const p in S[kind][pf][c]) for (const x of S[kind][pf][c][p]) {
     const k = norm(x.t); if (!idx[k] || (!idx[k].th && realTh(x.th))) idx[k] = { id: x.id, th: realTh(x.th) };
   }
   for (const k in prev.names || {}) if (!idx[k] || (!idx[k].th && prev.names[k].th)) idx[k] = prev.names[k];
   return idx;
 }
-async function searchSeries(title) {
+async function searchSeries(title, kind = "comic") {   // 웹소설: fs=novel · /novel/detail · N=a:nov.title (2026-12-10 확인)
+  const K = kind === "novel" ? { fs: "novel", p: "novel", c: "nov" } : { fs: "comic", p: "comic", c: "com" };
   try {
-    const r = await fetch(`https://series.naver.com/search/search.series?t=all&fs=comic&q=${encodeURIComponent(title)}`, { headers: { "User-Agent": UA, Referer: "https://series.naver.com/" } });
+    const r = await fetch(`https://series.naver.com/search/search.series?t=all&fs=${K.fs}&q=${encodeURIComponent(title)}`, { headers: { "User-Agent": UA, Referer: "https://series.naver.com/" } });
     const h = await r.text();
-    for (const m of h.matchAll(/<a href="\/comic\/detail\.series\?productNo=(\d+)" class="N=a:com\.title">([^<]+)/g)) {
+    for (const m of h.matchAll(new RegExp(`<a href="/${K.p}/detail\\.series\\?productNo=(\\d+)" class="N=a:${K.c}\\.title">([^<]+)`, "g"))) {
       if (norm(m[2].replace(/\(총 [^)]*\)\s*$/, "")) !== norm(title)) continue;   // 검색 제목 뒤 '(총 27화/미완결)'를 떼고 비교
       const im = h.match(new RegExp(`productNo=${m[1]}" class="pic[^"]*">[\\s\\S]*?<img src="([^"]+)"`));
       return { id: +m[1], th: im && !/19over|noimg/.test(im[1]) ? im[1] : "" };
@@ -349,8 +358,8 @@ async function searchSeries(title) {
   } catch (e) { return null; }
 }
 
-function updateHistory(lists) {   // {기간_장르|AGE_연령: [{r,t}]}
-  const h = readJSON(F_HIST, { dates: [], series: {}, names: {} });
+function updateHistory(lists, file = F_HIST) {   // {기간_장르|AGE_연령: [{r,t}]}
+  const h = readJSON(file, { dates: [], series: {}, names: {} });
   let di = h.dates.indexOf(TODAY);
   if (di < 0) { h.dates.push(TODAY); di = h.dates.length - 1; for (const k in h.series) for (const t in h.series[k]) h.series[k][t].push(null); }
   for (const key in lists) {
@@ -359,73 +368,114 @@ function updateHistory(lists) {   // {기간_장르|AGE_연령: [{r,t}]}
     for (const x of lists[key]) { const k = norm(x.t); const a = S[k] || (S[k] = Array(h.dates.length).fill(null)); a[di] = x.r; h.names[k] = x.t; }
   }
   const keep = 60; if (h.dates.length > keep) { const cut = h.dates.length - keep; h.dates = h.dates.slice(cut); for (const k in h.series) for (const t in h.series[k]) { h.series[k][t] = h.series[k][t].slice(cut); if (h.series[k][t].every((v) => v == null)) delete h.series[k][t]; } }
-  if (!DRY) fs.writeFileSync(F_HIST, JSON.stringify(h));
+  if (!DRY) fs.writeFileSync(file, JSON.stringify(h));
+}
+
+// 순위 목록 → 상품번호·표지 채우고 저장(웹툰 series_app.json · 웹소설 series_app_novel.json, 꼴 같음). 저장했으면 true
+// kind: comic | novel · pv: 지난 파일 · ix: nameIndex · pfx: 앱 화면에서 자른 표지 파일 앞글자
+let lastSearch = 0;   // 마지막 시리즈 검색 시각 — 웹툰·웹소설 검색이 이어져도 간격을 지킴
+async function saveRank(R, A, pv, ix, kind, file, hfile, pfx) {
+  const lists = {};
+  if (R) for (const p in R.rank) for (const g in R.rank[p]) lists[p + "_" + g] = R.rank[p][g];
+  if (A) for (const a in A.age) lists["AGE_" + a] = A.age[a];
+  if (!Object.keys(lists).length) return false;
+  const names = { ...(pv.names || {}) };
+  // 모르는 제목만 시리즈 검색. 웹소설은 새로 붙여서 하루 150건·2초 간격(처음 며칠 몰림 — 남은 건 다음 날), 웹툰은 예전 그대로
+  const cap = kind === "novel" ? 150 : 300, gap = kind === "novel" ? 2000 : 150;
+  let searched = 0;
+  for (const key in lists) for (const x of lists[key]) {
+    const k = norm(x.t);
+    if (!ix[k] && !(k in names) && searched < cap) {
+      const w = lastSearch + gap - Date.now(); if (w > 0) await new Promise((r) => setTimeout(r, w));
+      const s = await searchSeries(x.t, kind); lastSearch = Date.now(); searched++; if (s) { names[k] = s; ix[k] = s; }
+    }
+    const e = ix[k] || names[k];
+    if (e && e.id) x.id = e.id;
+    const th = (e && e.th) || (has(pfx + hash(k) + ".jpg") ? "data/series_app/" + pfx + hash(k) + ".jpg" : "");
+    if (th) x.th = th;
+    if (e && e.id) names[k] = { id: e.id, th: (e && e.th) || "" };
+  }
+  const out = { date: TODAY, updated: new Date().toISOString(), listDates: { ...(pv.listDates || {}) }, rank: { ...(pv.rank || {}) }, age: { ...(pv.age || {}) }, strips: { ...(pv.strips || {}) }, names };
+  if (R) for (const p in R.rank) { if (!Object.keys(R.rank[p]).length) continue; out.rank[p] = { ...(out.rank[p] || {}) }; for (const g in R.rank[p]) out.rank[p][g] = R.rank[p][g]; }
+  if (A) for (const a in A.age) out.age[a] = A.age[a];
+  for (const X of [R, A]) if (X) { Object.assign(out.listDates, X.dates); Object.assign(out.strips, X.strips); }
+  const noId = Object.values(lists).flat().filter((x) => !x.id).length;
+  log(`  ${kind === "novel" ? "웹소설 " : ""}랭킹 ${Object.keys(lists).length}개 목록(연령별 ${A ? Object.keys(A.age).length : 0}) · 검색 ${searched}건 · 상품번호 못 찾은 칸 ${noId}`);
+  if (!DRY) fs.writeFileSync(file, JSON.stringify(out));
+  updateHistory(lists, hfile);
+  return true;
 }
 
 (async () => {
   const t0 = Date.now();
   log("시리즈 앱(폰) 수집 시작", TODAY, ONLY.join(","));
-  const prev = readJSON(F_RANK, { rank: {}, listDates: {}, names: {}, strips: {} });
+  const EMPTY = { rank: {}, listDates: {}, names: {}, strips: {} };
+  const prev = readJSON(F_RANK, EMPTY), nprev = readJSON(F_NRANK, EMPTY);
   const promo = readJSON(F_PROMO, { banners: {}, events: {}, today: {} });
-  const allRank = PERIODS.every(([p]) => GENRES.every(([g]) => (prev.listDates || {})[p + "_" + g] === TODAY));
-  const allAge = AGES.every((a) => (prev.listDates || {})["AGE_" + a] === TODAY);
-  if (!FORCE && allRank && allAge && promo.today && promo.today.bdate === TODAY && promo.today.edate === TODAY) { log("오늘 다 받음 — 건너뜀"); return; }
+  const doneRank = (pv, genres) => PERIODS.every(([p]) => genres.every(([g]) => (pv.listDates || {})[p + "_" + g] === TODAY));
+  const doneAge = (pv) => AGES.every((a) => (pv.listDates || {})["AGE_" + a] === TODAY);
+  const need = (k, done) => ONLY.includes(k) && (FORCE || !done);
+  const nB = need("banner", promo.today && promo.today.bdate === TODAY), nE = need("event", promo.today && promo.today.edate === TODAY);
+  const nR = need("rank", doneRank(prev, GENRES)), nA = need("age", doneAge(prev));
+  const nNR = need("nrank", doneRank(nprev, NGENRES)), nNA = need("nage", doneAge(nprev));
+  if (!(nB || nE || nR || nA || nNR || nNA)) { log("오늘 다 받음 — 건너뜀"); return; }
   try { P.ensureReady(); if (!adb("shell", "pm", "list", "packages", SPKG).includes(SPKG)) throw new Error("네이버 시리즈 앱이 설치돼 있지 않음"); }
   catch (e) { log("건너뜀:", e.message); return; }
-  const idx = nameIndex(prev);
-  let R = null, A = null, banners = null, events = null;
-  const st = thState(prev, idx);
+  const idx = nameIndex(prev), nidx = nameIndex(nprev, "novel");
+  let R = null, A = null, NR = null, NA = null, banners = null, events = null;
+  const push = (paths, msg) => { if (fs.existsSync(IMG)) paths.push("docs/data/series_app"); if (PUSH && !DRY && paths.length) P.pushPaths(ROOT, paths, msg); };
   try {
-    openApp();
-    if (ONLY.includes("banner") && (FORCE || promo.today.bdate !== TODAY)) { try { banners = readBanners(promo.banners); } catch (e) { log("  홈 배너 실패:", e.message); } }
-    if (ONLY.includes("event") && (FORCE || promo.today.edate !== TODAY)) { try { events = readEvents(promo.events); } catch (e) { log("  이벤트 실패:", e.message); } }
-    if (ONLY.includes("rank") && (FORCE || !allRank)) { try { R = readRanking(st); } catch (e) { log("  랭킹 실패:", e.message); } }
-    if (ONLY.includes("age") && (FORCE || !allAge)) { try { A = readAge(st); } catch (e) { log("  연령별 실패:", e.message); } }
-  } catch (e) { log("실패:", e.message); }
-  finally { try { adb("shell", "am", "force-stop", SPKG); } catch (e) {} P.finish(); }
-
-  const paths = [];
-  // 배너·이벤트: 날짜별 노출 기록
-  if ((banners && banners.length) || (events && events.length)) {
-    if (banners && banners.length) {
-      for (const b of banners) { const e = promo.banners[b.name] || (promo.banners[b.name] = { img: b.img, days: [] }); if (!e.days.includes(TODAY)) e.days.push(TODAY); if (!e.img) e.img = b.img; if (b.det) e.det = b.det; if (b.info) e.info = b.info; }
-      promo.today.bdate = TODAY; promo.today.banners = banners.map((b) => b.name);
+    // ① 웹툰(COMIX) 쪽 — 읽고 바로 저장·푸시
+    if (nB || nE || nR || nA) {
+      try {
+        const st = thState(prev, idx);
+        openApp();
+        if (nB) { try { banners = readBanners(promo.banners); } catch (e) { log("  홈 배너 실패:", e.message); } }
+        if (nE) { try { events = readEvents(promo.events); } catch (e) { log("  이벤트 실패:", e.message); } }
+        if (nR) { try { R = readRanking(st); } catch (e) { log("  랭킹 실패:", e.message); } }
+        if (nA) { try { A = readAge(st); } catch (e) { log("  연령별 실패:", e.message); } }
+      } catch (e) { log("실패:", e.message); }
+      try { adb("shell", "am", "force-stop", SPKG); } catch (e) {}   // 검색(네트워크)·푸시하는 동안 앱을 열어 두지 않음
+      const paths = [];
+      try {
+        // 배너·이벤트: 날짜별 노출 기록
+        if ((banners && banners.length) || (events && events.length)) {
+          if (banners && banners.length) {
+            for (const b of banners) { const e = promo.banners[b.name] || (promo.banners[b.name] = { img: b.img, days: [] }); if (!e.days.includes(TODAY)) e.days.push(TODAY); if (!e.img) e.img = b.img; if (b.det) e.det = b.det; if (b.info) e.info = b.info; }
+            promo.today.bdate = TODAY; promo.today.banners = banners.map((b) => b.name);
+          }
+          if (events && events.length) {
+            for (const v of events) { const e = promo.events[v.key] || (promo.events[v.key] = { t: v.t, sub: v.sub, days: [] }); e.left = v.left; if (v.img) e.img = v.img; if (v.det) e.det = v.det; if (v.info) e.info = v.info; if (!e.days.includes(TODAY)) e.days.push(TODAY); }
+            promo.today.edate = TODAY; promo.today.events = events.map((v) => v.key);
+          }
+          promo.date = TODAY; promo.updated = new Date().toISOString();
+          if (!DRY) fs.writeFileSync(F_PROMO, JSON.stringify(promo));
+          paths.push("docs/data/series_app_promo.json");
+        }
+      } catch (e) { log("  배너·이벤트 저장 실패:", e.message); }
+      // 랭킹·연령별: 상품번호·표지 채우기(모르는 제목만 검색)
+      try { if (await saveRank(R, A, prev, idx, "comic", F_RANK, F_HIST, "th_")) paths.push("docs/data/series_app.json", "docs/data/series_app_history.json"); }
+      catch (e) { log("  웹툰 순위 저장 실패:", e.message); }
+      log(`웹툰 결과 · 배너 ${banners ? banners.length : "-"} · 이벤트 ${events ? events.length : "-"} · ${((Date.now() - t0) / 60000).toFixed(1)}분`);
+      push(paths, `local: 시리즈 앱 순위·배너(폰) ${TODAY}`);
     }
-    if (events && events.length) {
-      for (const v of events) { const e = promo.events[v.key] || (promo.events[v.key] = { t: v.t, sub: v.sub, days: [] }); e.left = v.left; if (v.img) e.img = v.img; if (v.det) e.det = v.det; if (v.info) e.info = v.info; if (!e.days.includes(TODAY)) e.days.push(TODAY); }
-      promo.today.edate = TODAY; promo.today.events = events.map((v) => v.key);
+    // ② 웹소설(NOVEL) 쪽 — 앱을 다시 열어 NOVEL로 바꾼 뒤 같은 방법으로 읽음
+    if (nNR || nNA) {
+      const t1 = Date.now();
+      try {
+        const nst = thState(nprev, nidx, "tn_");
+        openApp("NOVEL");
+        if (nNR) { try { NR = readRanking(nst, NGENRES, "소설 "); } catch (e) { log("  웹소설 랭킹 실패:", e.message); } }
+        if (nNA) { try { NA = readAge(nst, "소설 "); } catch (e) { log("  웹소설 연령별 실패:", e.message); } }
+      } catch (e) { log("웹소설 실패:", e.message); }
+      try { adb("shell", "am", "force-stop", SPKG); } catch (e) {}   // 검색(네트워크)하는 동안 앱을 열어 두지 않음
+      const paths = [];
+      try { if (await saveRank(NR, NA, nprev, nidx, "novel", F_NRANK, F_NHIST, "tn_")) paths.push("docs/data/series_app_novel.json", "docs/data/series_app_novel_history.json"); }
+      catch (e) { log("  웹소설 순위 저장 실패:", e.message); }
+      const nl = Object.values((NR && NR.rank) || {}).reduce((n, g) => n + Object.keys(g).length, 0) + Object.keys((NA && NA.age) || {}).length;
+      log(`웹소설 결과 · 목록 ${NR || NA ? nl : "-"} · ${((Date.now() - t1) / 60000).toFixed(1)}분`);
+      push(paths, `local: 시리즈 앱 웹소설 순위(폰) ${TODAY}`);
     }
-    promo.date = TODAY; promo.updated = new Date().toISOString();
-    if (!DRY) fs.writeFileSync(F_PROMO, JSON.stringify(promo));
-    paths.push("docs/data/series_app_promo.json");
-  }
-  // 랭킹·연령별: 상품번호·표지 채우기(모르는 제목만 검색)
-  const lists = {};
-  if (R) for (const p in R.rank) for (const g in R.rank[p]) lists[p + "_" + g] = R.rank[p][g];
-  if (A) for (const a in A.age) lists["AGE_" + a] = A.age[a];
-  if (Object.keys(lists).length) {
-    const names = { ...(prev.names || {}) };
-    let searched = 0;
-    for (const key in lists) for (const x of lists[key]) {
-      const k = norm(x.t);
-      if (!idx[k] && !(k in names) && searched < 300) { const s = await searchSeries(x.t); searched++; if (s) { names[k] = s; idx[k] = s; } await new Promise((r) => setTimeout(r, 150)); }
-      const e = idx[k] || names[k];
-      if (e && e.id) x.id = e.id;
-      const th = (e && e.th) || (has("th_" + hash(k) + ".jpg") ? "data/series_app/th_" + hash(k) + ".jpg" : "");
-      if (th) x.th = th;
-      if (e && e.id) names[k] = { id: e.id, th: (e && e.th) || "" };
-    }
-    const out = { date: TODAY, updated: new Date().toISOString(), listDates: { ...(prev.listDates || {}) }, rank: { ...(prev.rank || {}) }, age: { ...(prev.age || {}) }, strips: { ...(prev.strips || {}) }, names };
-    if (R) for (const p in R.rank) { out.rank[p] = { ...(out.rank[p] || {}) }; for (const g in R.rank[p]) out.rank[p][g] = R.rank[p][g]; }
-    if (A) for (const a in A.age) out.age[a] = A.age[a];
-    for (const X of [R, A]) if (X) { Object.assign(out.listDates, X.dates); Object.assign(out.strips, X.strips); }
-    const noId = Object.values(lists).flat().filter((x) => !x.id).length;
-    log(`  랭킹 ${Object.keys(lists).length}개 목록(연령별 ${A ? Object.keys(A.age).length : 0}) · 검색 ${searched}건 · 상품번호 못 찾은 칸 ${noId}`);
-    if (!DRY) fs.writeFileSync(F_RANK, JSON.stringify(out));
-    updateHistory(lists);
-    paths.push("docs/data/series_app.json", "docs/data/series_app_history.json");
-  }
-  if (fs.existsSync(IMG)) paths.push("docs/data/series_app");
-  log(`결과 · 배너 ${banners ? banners.length : "-"} · 이벤트 ${events ? events.length : "-"} · ${((Date.now() - t0) / 60000).toFixed(1)}분`);
-  if (PUSH && !DRY && paths.length) P.pushPaths(ROOT, paths, `local: 시리즈 앱 순위·배너(폰) ${TODAY}`);
+  } finally { try { adb("shell", "am", "force-stop", SPKG); } catch (e) {} P.finish(); }
+  log(`결과 · 전체 ${((Date.now() - t0) / 60000).toFixed(1)}분`);
 })();

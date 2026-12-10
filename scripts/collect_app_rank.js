@@ -11,6 +11,8 @@
  * 저장: docs/data/app_rank.json = {date, updated, tabDates:{pay_all:날짜…}, tabTimes:{pay_all:"HH:MM"…}, heads:{pay_all:"전체 독자가 많이 결제한 TOP 50"…},
  *         cycles:{pay:"매일 업데이트"…}, tabs:{pay_all:[{r,t,a,id,th?,m,b[],n}]…}}  (m = 앱 표시 순위 변동, b = 진입·19금·신작, n = 칸 아래 한 줄 문구)
  *       docs/data/app_rank_history.json = {dates, series:{pay_all:{titleId:[순위…]}}, names} 최근 120일
+ *       docs/data/app_rank/{날짜}.json = 그날 받은 목록만 app_rank.json 꼴 그대로({date, tabDates, tabTimes, heads, cycles, tabs}) — 사이트 '앱 랭킹' 달력,
+ *         docs/data/app_rank/index.json = {dates:[…], latest} (2026-12-10~, 기록에는 순위만 남아 ▲▼·뱃지·한 줄 문구를 지난 날짜에도 그대로 보이려고)
  *   node scripts/collect_app_rank.js [--push] [--dry] [--force] [--tabs=pay,heavy,retention,favorite]
  */
 const fs = require("fs");
@@ -148,6 +150,20 @@ function scrapeList() {
   return [...got.values()].sort((a, b) => a.r - b.r);
 }
 
+// 날짜별 파일: 같은 날 다시 받으면(일부 탭만 등) 그 탭만 바꿔 씀
+function saveDay(lists, times, heads, cycles) {
+  const dir = path.join(OUT, "app_rank"); fs.mkdirSync(dir, { recursive: true });
+  const fp = path.join(dir, TODAY + ".json");
+  const d = readJSON(fp, { date: TODAY, tabDates: {}, tabTimes: {}, heads: {}, cycles: {}, tabs: {} });
+  for (const k in lists) { d.tabs[k] = lists[k]; d.tabDates[k] = TODAY; d.tabTimes[k] = times[k]; if (heads[k]) d.heads[k] = heads[k]; }
+  d.date = TODAY; d.cycles = { ...(d.cycles || {}), ...cycles }; d.updated = new Date().toISOString();
+  fs.writeFileSync(fp, JSON.stringify(d));
+  const ip = path.join(dir, "index.json"), idx = readJSON(ip, { dates: [] });
+  if (!idx.dates.includes(TODAY)) idx.dates.push(TODAY);
+  idx.dates.sort(); idx.latest = idx.dates[idx.dates.length - 1];
+  fs.writeFileSync(ip, JSON.stringify(idx));
+}
+
 function updateHistory(lists) {
   const fp = path.join(OUT, "app_rank_history.json");
   const h = readJSON(fp, { dates: [], series: {}, names: {} });
@@ -248,6 +264,7 @@ function updateHistory(lists) {
   for (const k in lists) { out.tabs[k] = lists[k]; out.tabDates[k] = TODAY; out.tabTimes[k] = times[k]; if (heads[k]) out.heads[k] = heads[k]; }
   fs.writeFileSync(path.join(OUT, "app_rank.json"), JSON.stringify(out));
   updateHistory(lists);
-  log("저장: docs/data/app_rank.json + app_rank_history.json");
-  if (PUSH) P.pushPaths(ROOT, ["docs/data/app_rank.json", "docs/data/app_rank_history.json"], `local: 앱 랭킹(결제 많은·상위 1%·매주 보는·관심 상승, 폰) ${TODAY}`);
+  saveDay(lists, times, heads, cycles);
+  log(`저장: docs/data/app_rank.json + app_rank_history.json + app_rank/${TODAY}.json`);
+  if (PUSH) P.pushPaths(ROOT, ["docs/data/app_rank.json", "docs/data/app_rank_history.json", "docs/data/app_rank"], `local: 앱 랭킹(결제 많은·상위 1%·매주 보는·관심 상승, 폰) ${TODAY}`);
 })();

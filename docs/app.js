@@ -4,11 +4,12 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&":"&amp
 const WEEKDAYS = [["mon","월"],["tue","화"],["wed","수"],["thu","목"],["fri","금"],["sat","토"],["sun","일"],["dailyPlus","매일+"]];
 const PERIODS = [["DAILY","일간"],["WEEKLY","주간"],["MONTHLY","월간"]];
 const SERIES_CATNAMES = { comic:["전체장르","소년","순정","드라마","무협","BL"], novel:["전체장르","로맨스","판타지","미스터리","라이트노벨","무협","로판","현판","BL"] };
-const SERIES_PLATS = [["web","웹"],["mobile","모바일"],["app","앱"]];   // 앱 = 폰으로 읽은 시리즈 앱 랭킹(웹툰만, series_app.json)
+const SERIES_PLATS = [["web","웹"],["mobile","모바일"],["app","앱"]];   // 앱 = 폰으로 읽은 시리즈 앱 랭킹(웹툰 series_app.json · 웹소설 series_app_novel.json, 2026-12-10~)
+const SAPP_NOVEL_CATS = ["전체장르","로맨스","로판","판타지","현판","무협"];   // 앱 웹소설 랭킹 칩(앱엔 미스터리·라이트노벨·BL 칩이 없음)
 
 let APP=null, WEEKDAY=null, SERIES=null, PROMO=null, LOOKUP={id:{},name:{}}, WEEKS=[];
 let ORIGINS=null;
-let SAPP=null, SAPROMO=null, saPromoLoading=null;   // 시리즈 앱(폰) 순위 원본(날짜·띠 문구) · 홈 배너·이벤트
+let SAPP=null, SAPPN=null, SAPROMO=null, saPromoLoading=null;   // 시리즈 앱(폰) 순위 원본(날짜·띠 문구) · 웹소설 쪽 · 홈 배너·이벤트
 let AGEN_WK="", APPW={};   // 앱 장르 주간: 보고 있는 주차 · 주차별 앱 주간 차트 캐시(요약 칸)   // 원작 웹소설 연재처(data/origins.json, scripts/collect_origins.js)
 let AGEN=null, AGEN_IDX=null, agenLoading=null, AGENH=null, agenhLoading=null;   // 앱 장르 주간랭킹(data/app_genre/) — 탭 열 때 불러옴
 const AGEN_GENRES=["판타지·무협","액션","드라마","로맨스","스릴러","일상·개그"];
@@ -16,6 +17,9 @@ let APPWD=null, APPWDH=null, appwdLoading=null;
 /* 앱 「랭킹」 화면(2026-12 앱 업데이트로 생김) — 폰 수집(scripts/collect_app_rank.js), data/app_rank*.json.
    장르 인기·요일 인기·주간 인기는 기존 탭(앱 장르 주간·요일별 앱·앱 주간)과 같아서 뺌. 키 = 탭_필터(pay_all · pay_f · favorite_ongoing …) */
 let APPRK=null, APPRKH=null, apprkLoading=null;
+/* 앱 랭킹 날짜 선택(달력): ARK_DATE=""면 최신(app_rank.json). 지난 날짜는 그날 파일 data/app_rank/{날짜}.json(▲▼·뱃지·한 줄 문구 그대로) */
+let ARK_DATE="", ARKIDX=null, arkReq=0; const ARKDAY={};   // arkReq: 마지막으로 고른 날짜 번호(늦게 도착한 앞 날짜 파일이 덮지 않게)
+const arkData = () => (ARK_DATE && ARKDAY[ARK_DATE]) || APPRK;
 const APPRK_TABS=[["pay","결제 많은"],["heavy","상위 1%"],["retention","매주 보는"],["favorite","관심 상승"]];
 const APPRK_GSUBS=[["all","전체"],["f","여성"],["m","남성"]], APPRK_FSUBS=[["ongoing","연재"],["done","완결"]];
 const apprkSubs = v => v==="favorite" ? APPRK_FSUBS : APPRK_GSUBS;
@@ -50,14 +54,39 @@ function appwdRows(key){
   if(pi>=0) for(const x of rows){ const p=(x.id!=null&&S[x.id])?S[x.id][pi]:null; x.m=p!=null?p-x.r:0; if(p==null && x.id!=null && !x.b.includes("진입")) x.b.push("진입"); }
   return rows;
 }
-function renderAwDate(){   // 날짜 칸(달력) — 요일별 › 앱에서만
+function renderAwDate(){   // 날짜 칸(달력) — 요일별 › 앱 · 앱 랭킹
   const el=document.getElementById("awdate"), now=document.getElementById("awdate-now"); if(!el) return;
+  const ark = src==="apprank" && APPRK && ARKIDX && ARKIDX.dates.length;
+  if(ark){
+    const ds=ARKIDX.dates, k=variant+"_"+sub, latest=(APPRK.tabDates&&APPRK.tabDates[k])||APPRK.date||ds[ds.length-1];
+    el.hidden=false; now.hidden=!ARK_DATE;
+    el.min=ds[0]; el.max=ds[ds.length-1]>latest?ds[ds.length-1]:latest; el.value=ARK_DATE||latest;
+    el.setAttribute("aria-label","날짜 선택 (앱 랭킹)");
+    el.onchange=()=>{ const v=el.value; if(!v||v===latest){ ++arkReq; ARK_DATE=""; renderView(); } else setArkDate(v); };
+    now.onclick=()=>{ ++arkReq; ARK_DATE=""; renderView(); };
+    return;
+  }
   const on = src==="weekday" && variant==="app" && APPWDH && APPWDH.dates.length;
   el.hidden=!on; now.hidden=!on||!AWD_DATE;
   if(!on) return;
+  el.setAttribute("aria-label","날짜 선택 (요일별 앱 순위)");
   const ds=APPWDH.dates; el.min=ds[0]; el.max=ds[ds.length-1]; el.value=awdDate(sub+gsuf());
   el.onchange=()=>{ const v=el.value; AWD_DATE=(!v||v===((APPWD.tabDates&&APPWD.tabDates[sub+gsuf()])||APPWD.date))?"":v; renderView(); };
   now.onclick=()=>{ AWD_DATE=""; renderView(); };
+}
+function setArkDate(v){   // 앱 랭킹 지난 날짜: 그날 파일을 받아 온 뒤 그림(기록 없는 날은 빈 목록 + 안내)
+  const tok=++arkReq;
+  if(ARKDAY[v]){ ARK_DATE=v; renderView(); return; }
+  document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위 불러오는 중…</li>`;
+  const has=ARKIDX&&ARKIDX.dates.includes(v);
+  (has?fetchJSON(`data/app_rank/${v}.json`):Promise.reject(new Error("no file")))
+    .then(d=>{ ARKDAY[v]=d&&d.tabs?d:{date:v,tabs:{},tabDates:{}}; })
+    .catch(()=>{ if(!has) ARKDAY[v]={date:v,tabs:{},tabDates:{}}; })   // 목록에 있는 날인데 못 받은 건(네트워크) 기억하지 않음 → 다시 고르면 다시 받음
+    .then(()=>{
+      if(tok!==arkReq) return;   // 그사이 다른 날짜·최신을 고름
+      if(!ARKDAY[v]){ if(src==="apprank") document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위를 불러오지 못했어요 — 다시 골라 주세요.</li>`; return; }
+      ARK_DATE=v; if(src==="apprank") renderView();
+    });
 }
 let src="app", variant=null, sub="전체", platform="web", scat="전체장르", fMode="all", sMode="rank", query="", revWeek="";
 let rowsCache=[];
@@ -108,16 +137,17 @@ const SOURCES = {
   app:     { label:"앱 주간", variants:null, subs:()=>["전체","여성","남성"].map(k=>[k,String((APP&&APP.charts&&APP.charts[k]||[]).length)]), data:(v,s)=>APP&&APP.charts[s], caps:{move:1,streak:1,badge:1,tiles:1,gap:1}, filters:F_APP, sorts:S_APP, note:()=>`${weekLabel(APP.date)} · 앱 「이번 주 웹툰 랭킹」` },
   appgenre:{ label:"앱 장르 주간", variants:null, subs:()=>((AGEN_IDX&&AGEN_IDX.genres)||AGEN_GENRES).map(k=>[k,String((AGEN&&AGEN.charts&&AGEN.charts[k]||[]).length)]), data:(v,s)=>AGEN&&AGEN.charts&&AGEN.charts[s], caps:{move:1,streak:1,badge:1,gtiles:1}, filters:F_APP, sorts:S_APP.filter(x=>x[0]!=="revenue"), note:()=>AGEN&&AGEN.date?`${weekLabel(AGEN.date)} · 앱 「${sub} 웹툰 주간랭킹」 · ${AGEN.src&&AGEN.src[sub]==="phone"?"앱 화면 100위(폰)":"검색 위젯 45위 · 순위변동은 폰 수집 때만"}`:"앱 장르 주간랭킹 · 아직 데이터 없음" },
   // 앱 「랭킹」 화면의 새 탭들(폰) — 탭=variant, 성별(관심 상승은 연재·완결)=sub. ▲▼·진입은 앱이 보여 준 값(직전 앱 업데이트 대비)
-  apprank: { label:"앱 랭킹", variants:APPRK_TABS, subs:()=>apprkSubs(variant), data:(v,s)=>APPRK&&APPRK.tabs&&APPRK.tabs[v+"_"+s], caps:{move:1,badge:1,rknote:1}, filters:F_ARK, sorts:S_MOVE,
-    note:v=>{ const k=v+"_"+sub, A=APPRK||{}, d=(A.tabDates&&A.tabDates[k])||"", h=(A.heads&&A.heads[k])||"", c=(A.cycles&&A.cycles[v])||"";
+  apprank: { label:"앱 랭킹", variants:APPRK_TABS, subs:()=>apprkSubs(variant), data:(v,s)=>{ const A=arkData(); return A&&A.tabs&&A.tabs[v+"_"+s]; }, caps:{move:1,badge:1,rknote:1}, filters:F_ARK, sorts:S_MOVE,
+    note:v=>{ const k=v+"_"+sub, A=arkData()||{}, d=(A.tabDates&&A.tabDates[k])||"", h=(A.heads&&A.heads[k])||"", c=(A.cycles&&A.cycles[v])||"";
+      if(ARK_DATE&&!d) return `${dot(ARK_DATE)} · 앱 「랭킹 › ${varLabel()}」 · 이 날짜엔 수집 기록이 없어요`;
       return d?`${dot(d)} · 앱 「랭킹 › ${varLabel()}」${h?" "+h:""} · ${APPRK_HELP[v]||""}${c?" · 앱 "+c:""} · ▲▼ = 앱 표시(직전 업데이트 대비) · 폰 수집`:`앱 「랭킹 › ${varLabel()}」 · 아직 수집 전 — 매일 아침 폰 수집 때 쌓여요`; } },
   // 앱 = 폰으로 읽은 실제 앱 인기순(예전 '모바일'은 m.comic 모바일 웹이라 앱과 순서가 달라서 뺌)
   weekday: { label:"요일별", variants:[["app","앱"],["web","웹"]], subs:()=>variant==="app"?APPWD_SUBS:WEEKDAYS, data:(v,s)=>v==="app"?appwdRows(s+gsuf()):(WEEKDAY&&WEEKDAY.web&&WEEKDAY.web[s]), get caps(){ return variant==="app"?{badge:1,gsort:1,move:1,wtiles:1}:{badge:1,gsort:1}; }, get filters(){ return variant==="app"?F_AWD:F_MIN; }, get sorts(){ return variant==="app"?GSORTS:[]; }, note:v=>v==="app"?(APPWD&&APPWD.date?`${dot(awdDate(sub+gsuf()))}${AWD_DATE?" (지난 날짜)":""} · 앱 ${(GSORTS.find(x=>x[0]===sMode)||GSORTS[0])[1]}(폰 화면) · ▲▼ = 전날 수집 대비 · 매일`:"앱 인기순 · 아직 데이터 없음"):`${dot(WEEKDAY.date)} · 요일별 인기순 · 웹(PC) · 자동` },
   done:    { label:"완결", variants:null, subs:()=>doneSubs(), data:(v,s)=>doneWorkSet(s), caps:{revenue:1,badge:1,done:1}, filters:F_MIN, sorts:[["fav","관심수순"],["total","총거래액순"],["per","회차당순"]], note:()=>`완결된 웹툰 · 장르·신작·성인 목록에서 옮겨 왔어요` },
-  series:  { label:"시리즈", variants:[["comic","웹툰"],["novel","웹소설"]], subs:()=>PERIODS, data:(v,s)=>SERIES&&SERIES[v]&&SERIES[v][platform]&&SERIES[v][platform][scat]&&SERIES[v][platform][scat][s], caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>platform==="app"?`${dot((SAPP&&SAPP.listDates&&SAPP.listDates[sub+"_"+scat])||(SAPP&&SAPP.date)||"")} · 시리즈 웹툰 · 앱(폰 화면) · ${scat} · 웹·모바일과 순위가 달라요 · 매일`:`${dot(SERIES.date)} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · ${platform==="web"?"웹(PC)":"모바일"} · ${scat} · 자동` },
+  series:  { label:"시리즈", variants:[["comic","웹툰"],["novel","웹소설"]], subs:()=>PERIODS, data:(v,s)=>SERIES&&SERIES[v]&&SERIES[v][platform]&&SERIES[v][platform][scat]&&SERIES[v][platform][scat][s], caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>platform==="app"?(A=>`${dot((A&&A.listDates&&A.listDates[sub+"_"+scat])||(A&&A.date)||"")} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · 앱(폰 화면) · ${scat} · 웹·모바일과 순위가 달라요 · 매일`)(v==="novel"?SAPPN:SAPP):`${dot(SERIES.date)} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · ${platform==="web"?"웹(PC)":"모바일"} · ${scat} · 자동` },
   promo:   { label:"무료·이벤트", variants:[["comic","웹툰"],["novel","웹소설"]], subs:()=>[["freeFromToday","오늘부터무료"],["timeDeal","타임딜"],["hourlyFree","매일무료"]], data:(v,s)=>PROMO&&PROMO[v]&&PROMO[v][s], caps:{badge:1,series:1}, filters:F_ONE, sorts:[], note:v=>`${dot(PROMO.date)} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · 무료·이벤트 · 자동` },
-  // 시리즈 앱 연령별랭킹(폰, 10~50대 × 여성·남성, 하루 1번 갱신) — series_app.json age["20대 여성"]
-  saage:   { label:"앱 연령별", variants:[["f","여성"],["m","남성"]], subs:()=>["10대","20대","30대","40대","50대"].map(a=>[a,a]), data:(v,s)=>SAPP&&SAPP.age&&SAPP.age[s+" "+(v==="m"?"남성":"여성")], caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>{ const k="AGE_"+sub+" "+(v==="m"?"남성":"여성"); return SAPP&&SAPP.age?`${dot((SAPP.listDates&&SAPP.listDates[k])||SAPP.date)} · 시리즈 앱 연령별랭킹(폰 화면) · 웹툰(코믹스) · 하루 1번 갱신 · ▲▼ = 앱 표시`:"시리즈 앱 연령별랭킹 · 아직 데이터 없음"; } },
+  // 시리즈 앱 연령별랭킹(폰, 10~50대 × 여성·남성, 하루 1번 갱신) — 웹툰 series_app.json · 웹소설(variant nf·nm) series_app_novel.json age["20대 여성"]
+  saage:   { label:"앱 연령별", variants:[["f","웹툰 여성"],["m","웹툰 남성"],["nf","웹소설 여성"],["nm","웹소설 남성"]], subs:()=>["10대","20대","30대","40대","50대"].map(a=>[a,a]), data:(v,s)=>{ const A=saageSrc(v); return A&&A.age&&A.age[s+" "+saageSex(v)]; }, caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>{ const A=saageSrc(v), k="AGE_"+sub+" "+saageSex(v), kind=saageNovel(v)?"웹소설":"웹툰(코믹스)"; return A&&A.age&&Object.keys(A.age).length?`${dot((A.listDates&&A.listDates[k])||A.date)} · 시리즈 앱 연령별랭킹(폰 화면) · ${kind} · 하루 1번 갱신 · ▲▼ = 앱 표시`:`시리즈 앱 연령별랭킹 · ${kind} · 아직 데이터 없음`; } },
   // 앱에서만 나오는 홈 배너·이벤트 탭(폰 화면 캡처, series_app_promo.json). 지금 = 오늘 수집 때 떠 있던 것, 지난 것 = 그 뒤로 안 보인 것
   sapromo: { label:"앱 배너·이벤트", variants:[["banner","홈 배너"],["event","이벤트"]], subs:()=>[["now","지금"],["past","지난 것"]], data:()=>[], caps:{promoimg:1}, filters:[], sorts:[], note:v=>SAPROMO&&SAPROMO.date?`${dot(v==="banner"?SAPROMO.today.bdate:SAPROMO.today.edate)} · 시리즈 앱 ${v==="banner"?"홈 맨 위 슬라이드":"이벤트 탭"}(코믹스) · 폰 화면 캡처 · 노출 기간은 2026.11.12부터 기록`:"시리즈 앱 배너·이벤트 · 아직 데이터 없음" },
   revenue: { label:"매출순", variants:null, subs:()=>REVSUBS, data:(v,s)=>revenueWorkSet(s), caps:{revenue:1,badge:1}, filters:F_MIN, sorts:[["per","회차당순"],["total","총거래액순"],["deal","주단위거래액순"]], note:()=>`시리즈 거래 추정 · 단가=(대여×0.9+소장×0.1)×100 · 총거래액=다운수×단가 · 회차당=총거래액×0.9×0.6÷시리즈 회차수 · 주단위거래액=이번주−지난주 누적` },
@@ -342,19 +372,26 @@ function fail(){ document.getElementById("board").innerHTML=`<li class="empty">�
 /* 시리즈 앱(폰) 순위 원본 — 시리즈 탭과 요일별(연령 뱃지)이 같이 씀 */
 let sappLoading=null;
 function ensureSApp(){ if(SAPP) return Promise.resolve(); if(!sappLoading) sappLoading=fetchJSON("data/series_app.json").catch(()=>({})).then(a=>{ SAPP=a||{}; }); return sappLoading; }
+/* 시리즈 앱 웹소설(NOVEL 쪽) 순위 — 꼴은 series_app.json과 같음. 시리즈 탭·앱 연령별에서만 불러옴(다른 탭 첫 화면에 안 실리게) */
+let sappnLoading=null;
+function ensureSAppN(){ if(SAPPN) return Promise.resolve(); if(!sappnLoading) sappnLoading=fetchJSON("data/series_app_novel.json").catch(()=>({})).then(a=>{ SAPPN=a||{}; attachSApp(); }); return sappnLoading; }
+function attachSApp(){   // 앱 순위 rank[기간][장르] → 웹·모바일과 같은 꼴 SERIES.comic.app / SERIES.novel.app [장르][기간]
+  if(!SERIES) return;
+  for(const [kind,a] of [["comic",SAPP],["novel",SAPPN]]) if(a&&a.rank){ const t=(SERIES[kind]||(SERIES[kind]={})).app={}; for(const p in a.rank) for(const g in a.rank[p]) (t[g]||(t[g]={}))[p]=a.rank[p][g]; }
+}
+const ensureSeriesAll=()=>Promise.all([ensureSeries(),ensureSAppN()]);   // 시리즈 탭·앱 연령별
+const saageNovel=v=>v==="nf"||v==="nm", saageSrc=v=>saageNovel(v)?SAPPN:SAPP, saageSex=v=>(v==="m"||v==="nm")?"남성":"여성";   // 앱 연령별 variant f·m(웹툰) / nf·nm(웹소설)
 function ensureSeries(){ if(SERIES) return Promise.resolve(); if(!seriesLoading) seriesLoading=Promise.all([
     fetchJSON("data/series.json").catch(()=>({date:"",comic:{},novel:{}})),
     ensureSApp()
-  ]).then(([d])=>{ SERIES=d; const a=SAPP;
-    // 앱 순위 rank[기간][장르] → 웹·모바일과 같은 꼴 SERIES.comic.app[장르][기간]
-    if(a&&a.rank){ const t=(SERIES.comic||(SERIES.comic={})).app={}; for(const p in a.rank) for(const g in a.rank[p]) (t[g]||(t[g]={}))[p]=a.rank[p][g]; }
-  }); return seriesLoading; }
+  ]).then(([d])=>{ SERIES=d; attachSApp(); }); return seriesLoading; }
 /* 앱 요일별 인기순(폰) + 날짜별 순위 기록 */
 /* 앱 「랭킹」(결제 많은·상위 1%·매주 보는·관심 상승) + 날짜별 순위 기록 */
 function ensureAppRk(){   // 두 파일(목록·기록)이 다 올 때까지 기다림 — 목록만 먼저 와도 기록(추이·엑셀)은 아직일 수 있어서
   if(!apprkLoading) apprkLoading=Promise.all([
     fetchJSON("data/app_rank.json").then(d=>{APPRK=d;}).catch(()=>{APPRK={date:"",tabs:{},tabDates:{}};}),
     fetchJSON("data/app_rank_history.json").then(d=>{APPRKH=d;}).catch(()=>{APPRKH={dates:[],series:{}};}),
+    fetchJSON("data/app_rank/index.json").then(d=>{ARKIDX=d&&Array.isArray(d.dates)?d:{dates:[]};}).catch(()=>{ARKIDX={dates:[]};}),   // 달력에 고를 수 있는 날짜
   ]);
   return apprkLoading;
 }
@@ -643,13 +680,14 @@ function seriesDetailHtml(sd){
   return h||'<div class="mloading">상세 정보 없음</div>';
 }
 function setupSeriesCtl(){
-  const cats=SERIES_CATNAMES[variant]||["전체장르"];
-  if(!cats.includes(scat)) scat=cats[0];
   const pn=document.getElementById("platnav");
-  const plats=SERIES_PLATS.filter(([c])=>c!=="app"||variant==="comic");   // 앱 순위는 웹툰(코믹스)만 받음
+  const novelApp=!!(SAPPN&&SAPPN.rank&&Object.values(SAPPN.rank).some(g=>g&&Object.values(g).some(l=>l&&l.length)));
+  const plats=SERIES_PLATS.filter(([c])=>c!=="app"||variant==="comic"||(variant==="novel"&&novelApp));   // 앱 순위: 웹툰 + 웹소설(받은 게 있을 때)
   if(!plats.some(([c])=>c===platform)) platform=plats[0][0];
+  const cats=(variant==="novel"&&platform==="app")?SAPP_NOVEL_CATS:(SERIES_CATNAMES[variant]||["전체장르"]);
+  if(!cats.includes(scat)) scat=cats[0];
   pn.innerHTML=plats.map(([c,l])=>`<button class="var" role="tab" data-plat="${c}" aria-selected="${c===platform}">${l}</button>`).join("");
-  pn.onclick=e=>{ const b=e.target.closest("[data-plat]"); if(!b)return; platform=b.dataset.plat; [...pn.children].forEach(c=>c.setAttribute("aria-selected",c===b)); renderView(); };
+  pn.onclick=e=>{ const b=e.target.closest("[data-plat]"); if(!b)return; platform=b.dataset.plat; setupSeriesCtl(); renderView(); };   // 장르 목록이 플랫폼 따라 달라서 다시 그림
   const cs=document.getElementById("scatsel");
   cs.innerHTML=cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join("");
   cs.value=scat;
@@ -688,15 +726,16 @@ function selectSrc(k){
   const subs=SOURCES[k].subs(); sub=subs[0][0];
   const sn=document.getElementById("subnav");
   renderSubnav();
+  renderAwDate();   // 불러오는 중인 탭으로 넘어갈 때 앞 탭 달력이 남지 않게(데이터 없으면 숨김)
   sn.onclick=e=>{ const b=e.target.closest("[data-sub]"); if(!b)return; sub=b.dataset.sub; renderSubnav(); renderView(); };
   document.getElementById("q").value="";
-  if(k==="series" && !SERIES){ document.getElementById("board").innerHTML=`<li class="empty">시리즈 불러오는 중…</li>`; ensureSeries().then(()=>{ setupSeriesCtl(); renderView(); }); return; }
+  if(k==="series" && (!SERIES||!SAPPN)){ document.getElementById("board").innerHTML=`<li class="empty">시리즈 불러오는 중…</li>`; ensureSeriesAll().then(()=>{ setupSeriesCtl(); renderView(); }); return; }
   if(k==="cohort" && (!LW||!SERIESDET||!DETAILS)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; Promise.all([ensureLW(), ensureSeriesDetails(), ensureDetails()]).then(()=>{ if(src!=="cohort") return; sub=SOURCES.cohort.subs()[0][0]; renderSubnav(); renderView(); }); return; }
   if(k==="apprank" && (!APPRK||!SAPP)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; Promise.all([ensureAppRk(),ensureSApp()]).then(()=>{ if(src==="apprank"){ renderSubnav(); renderView(); } }); return; }
   if(k==="weekday" && (!APPWD||!SAPP)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; Promise.all([ensureAppWd(),ensureSApp()]).then(()=>{ if(src==="weekday"){ renderSubnav(); renderView(); } }); return; }
   if(k==="appgenre" && !AGEN){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureAgen().then(()=>{ if(src!=="appgenre") return; document.getElementById("gwsel").style.display=(AGEN_IDX&&AGEN_IDX.weeks.length>1)?"":"none"; renderSubnav(); renderView(); }); return; }
   if(k==="promo" && !PROMO){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensurePromo().then(()=>renderView()); return; }
-  if(k==="saage" && !SERIES){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSeries().then(()=>{ if(src==="saage") renderView(); }); return; }
+  if(k==="saage" && (!SERIES||!SAPPN)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSeriesAll().then(()=>{ if(src==="saage") renderView(); }); return; }
   if(k==="sapromo") ensureSeries();   // 이벤트 창의 작품 → 시리즈 상품번호(없으면 검색 링크)
   if(k==="sapromo" && !SAPROMO){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSAPromo().then(()=>{ if(src==="sapromo") renderView(); }); return; }
   if((k==="revenue"||k==="newworks"||k==="revchange"||k==="done") && (!SERIES||!SERIESDET||!DETAILS||((k==="revchange"||k==="newworks")&&!REVHIST))){ document.getElementById("board").innerHTML=`<li class="empty">${k==="newworks"?"신작":k==="revchange"?"매출 변동":k==="done"?"완결":"매출"} 데이터 불러오는 중…</li>`; Promise.all([ensureSeries(),ensureSeriesDetails(),ensureDetails(),ensureRevHist()]).then(()=>{ SNAMEIDX=null; renderView(); }); return; }
@@ -727,7 +766,7 @@ function viewRows(){ return (SOURCES[src].data(variant,sub)||[]).map(enrichRow);
 function renderView(){
   const S=SOURCES[src], caps=S.caps;
   renderRevWsel();   // 매출변동 주 선택 드롭다운(요일 서브에서만) — revWeek 확정 후 meta/list
-  renderAwDate();    // 요일별 › 앱 날짜(달력)
+  renderAwDate();    // 요일별 › 앱 · 앱 랭킹 날짜(달력)
   document.getElementById("meta").innerHTML=`${esc(S.note(variant))} · <b>${esc(subLabel(sub))}</b>`;
   document.getElementById("tiles").hidden=!(caps.tiles||caps.newtiles||caps.gtiles||caps.wtiles);
   document.getElementById("wpanels").hidden=!caps.wtiles;
@@ -1133,7 +1172,7 @@ function renderList(){
     ? `<b>주단위 거래액</b> ${esc(revWeekLabel())} · 이번주−지난주 누적 거래액 · 전주 대비(<span style="color:var(--up)">▲</span>/<span style="color:var(--down)">▼</span>)은 완전한 2주부터`
     : `단가=(대여×0.9+소장×0.1)×100 · 총거래액=다운수×단가 · 회차당=총거래액×0.9×0.6÷시리즈 회차수 · 주단위거래액=이번주−지난주 누적`;
   countEl.innerHTML=`${rows.length}개 작품`+(fMode!=="all"||query?` (${subLabel(sub)} ${total}개 중)`:"")+((sMode==="revenue"||caps.revenue||caps.revchange)?` · <span style="color:var(--faint)">${revNote}</span>`:"");
-  if(!rows.length){ board.innerHTML=`<li class="empty">${(caps.gsort&&variant==="app"&&AWD_DATE&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 날짜는 이 탭·정렬의 수집 기록이 없어요 — 달력에서 다른 날을 골라 주세요.":(caps.gsort&&variant==="app"&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 정렬은 아직 수집 전이에요 — 매일 아침 폰 수집 때 함께 쌓여요.":caps.revchange?"아직 완전한 한 주가 안 끝났어요. 연재요일별로 순차 표시돼요(수 9/16, 목 9/17 …). 수집 다운수가 전날 누적이라 주 마감 다음날부터 잡힙니다.":"조건에 맞는 작품이 없어요."}</li>`; return; }
+  if(!rows.length){ board.innerHTML=`<li class="empty">${(((caps.gsort&&variant==="app"&&AWD_DATE)||(src==="apprank"&&ARK_DATE))&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 날짜는 이 탭·정렬의 수집 기록이 없어요 — 달력에서 다른 날을 골라 주세요.":(caps.gsort&&variant==="app"&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 정렬은 아직 수집 전이에요 — 매일 아침 폰 수집 때 함께 쌓여요.":caps.revchange?"아직 완전한 한 주가 안 끝났어요. 연재요일별로 순차 표시돼요(수 9/16, 목 9/17 …). 수집 다운수가 전날 누적이라 주 마감 다음날부터 잡힙니다.":"조건에 맞는 작품이 없어요."}</li>`; return; }
   const showRev = caps.revenue || sMode==="revenue";
   board.innerHTML=rows.map((d,i)=>{
     const rk = (caps.revenue||caps.revchange||caps.cohort) ? (d._rk||i+1) : d.r;
@@ -1221,7 +1260,7 @@ function revChangeHtml(d){
 
 const searchUrl = t => `https://search.naver.com/search.naver?query=${encodeURIComponent(t+" 웹툰")}`;
 function urlFor(d){
-  if(SOURCES[src].caps.series) return d.id?`https://series.naver.com/${variant==="novel"?"novel":"comic"}/detail.series?productNo=${d.id}`:searchUrl(d.name);   // 앱 연령별은 variant가 여성/남성
+  if(SOURCES[src].caps.series){ const nov=variant==="novel"||(src==="saage"&&saageNovel(variant)); return d.id?`https://series.naver.com/${nov?"novel":"comic"}/detail.series?productNo=${d.id}`:nov?`https://series.naver.com/search/search.series?t=all&fs=novel&q=${encodeURIComponent(d.name)}`:searchUrl(d.name); }   // 앱 연령별은 variant가 f·m(웹툰)/nf·nm(웹소설)
   return d.id?`https://comic.naver.com/webtoon/list?titleId=${d.id}`:searchUrl(d.name);
 }
 function ensureDetails(){ if(DETAILS) return Promise.resolve(DETAILS); if(!detailsLoading) detailsLoading=fetchJSON("data/details.json").then(d=>{DETAILS=d; buildKwIndex(); return d;}).catch(()=>DETAILS={}); return detailsLoading; }
@@ -1275,7 +1314,7 @@ function crossBasisHtml(d, isSeries){
   if(isSeries){
     if(src!=="series" || !SERIES) return "";
     const base=SERIES[variant]&&SERIES[variant][platform]&&SERIES[variant][platform][scat];
-    for(const [p,pl] of PERIODS){ const r=findRank(base&&base[p],true); if(r) E.push([`${variant==="comic"?"웹툰":"웹소설"} ${platform==="web"?"웹":platform==="app"?"앱":"모바일"} ${pl}`, `series_${variant}_${platform}_${p}`, r]); }
+    for(const [p,pl] of PERIODS){ const r=findRank(base&&base[p],d.id!=null); if(r) E.push([`${variant==="comic"?"웹툰":"웹소설"} ${platform==="web"?"웹":platform==="app"?"앱":"모바일"} ${pl}`, `series_${variant}_${platform}_${p}`, r]); }
   } else {
     for(const c of ["전체","여성","남성"]){ const r=findRank(APP&&APP.charts[c],false); if(r) E.push([`앱주간 ${c}`, `app_${c}`, r]); }
     if(AGEN&&AGEN.charts) for(const g in AGEN.charts){ const r=findRank(AGEN.charts[g],false)||findRank(AGEN.charts[g],true); if(r) E.push([`앱 장르 주간 ${g}`, `agen_${g}`, r]); }   // 상세 열 때 불러옴(ensureAgenHist)
@@ -1469,7 +1508,8 @@ async function exportCSV(){
   const findRank=(rows,byId,d)=>{ if(!rows)return null; const row=byId?rows.find(r=>r.id===d.id):rows.find(r=>r.t===d.name); return row?row.r:null; };
   const cross=d=>{
     const E=[];
-    if(src==="series"){ const base=SERIES&&SERIES[variant]&&SERIES[variant][platform]&&SERIES[variant][platform][scat]; for(const [p,pl] of PERIODS){ const r=findRank(base&&base[p],true,d); if(r)E.push((variant==="comic"?"웹툰":"웹소설")+(platform==="web"?"웹":"모바일")+pl+r); } }
+    if(src==="saage"&&saageNovel(variant)) return "";   // 앱 연령별 웹소설: 아래 네이버웹툰 차트와 제목이 같아도 다른 작품
+    if(src==="series"){ const base=SERIES&&SERIES[variant]&&SERIES[variant][platform]&&SERIES[variant][platform][scat]; for(const [p,pl] of PERIODS){ const r=findRank(base&&base[p],d.id!=null,d); if(r)E.push((variant==="comic"?"웹툰":"웹소설")+(platform==="web"?"웹":platform==="app"?"앱":"모바일")+pl+r); } }
     else{
       for(const c of ["전체","여성","남성"]){ const r=findRank(APP&&APP.charts[c],false,d); if(r)E.push("앱"+c+r); }
       if(APPWD&&APPWD.tabs) for(const [w,wl] of APPWD_SUBS){ const r=findRank(APPWD.tabs[w],true,d); if(r)E.push("요일앱"+wl+r); }
