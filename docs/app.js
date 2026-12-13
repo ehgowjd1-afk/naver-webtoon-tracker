@@ -9,7 +9,7 @@ const SAPP_NOVEL_CATS = ["전체장르","로맨스","로판","판타지","현판
 
 let APP=null, WEEKDAY=null, SERIES=null, PROMO=null, LOOKUP={id:{},name:{}}, WEEKS=[];
 let ORIGINS=null;
-let SAPP=null, SAPPN=null, SAPROMO=null, saPromoLoading=null;   // 시리즈 앱(폰) 순위 원본(날짜·띠 문구) · 웹소설 쪽 · 홈 배너·이벤트
+let SAPP=null, SAPPN=null, SAPROMO=null, saPromoLoading=null, SANPROMO=null, sanPromoLoading=null;   // 시리즈 앱(폰) 순위 원본(날짜·띠 문구) · 웹소설 쪽 · 홈 배너·이벤트(웹툰 SAPROMO · 웹소설 SANPROMO = series_app_novel_promo.json, 2026-12-13~)
 let AGEN_WK="", APPW={};   // 앱 장르 주간: 보고 있는 주차 · 주차별 앱 주간 차트 캐시(요약 칸)   // 원작 웹소설 연재처(data/origins.json, scripts/collect_origins.js)
 let AGEN=null, AGEN_IDX=null, agenLoading=null, AGENH=null, agenhLoading=null;   // 앱 장르 주간랭킹(data/app_genre/) — 탭 열 때 불러옴
 const AGEN_GENRES=["판타지·무협","액션","드라마","로맨스","스릴러","일상·개그"];
@@ -20,6 +20,9 @@ let APPRK=null, APPRKH=null, apprkLoading=null;
 /* 앱 랭킹 날짜 선택(달력): ARK_DATE=""면 최신(app_rank.json). 지난 날짜는 그날 파일 data/app_rank/{날짜}.json(▲▼·뱃지·한 줄 문구 그대로) */
 let ARK_DATE="", ARKIDX=null, arkReq=0; const ARKDAY={};   // arkReq: 마지막으로 고른 날짜 번호(늦게 도착한 앞 날짜 파일이 덮지 않게)
 const arkData = () => (ARK_DATE && ARKDAY[ARK_DATE]) || APPRK;
+/* 시리즈 앱 연령별 날짜 선택(달력): SAGE_DATE=""면 최신(series_app.json · series_app_novel.json). 지난 날짜는 그날 파일
+   data/series_app_age/{날짜}.json = {comic|novel:{age{연령:[행]}, listDates}} — ▲▼·뱃지·다운수는 그날 앱 표시 그대로, 표지는 크기를 줄이려 빼 둔 걸 이름표(names)로 채움 */
+let SAGE_DATE="", SAGEDIDX=null, sageReq=0, sageIdxLoading=null; const SAGEDAY={};   // sageReq: 마지막으로 고른 날짜 번호(늦게 도착한 앞 날짜 파일이 덮지 않게)
 const APPRK_TABS=[["pay","결제 많은"],["heavy","상위 1%"],["retention","매주 보는"],["favorite","관심 상승"]];
 const APPRK_GSUBS=[["all","전체"],["f","여성"],["m","남성"]], APPRK_FSUBS=[["ongoing","연재"],["done","완결"]];
 const apprkSubs = v => v==="favorite" ? APPRK_FSUBS : APPRK_GSUBS;
@@ -54,8 +57,19 @@ function appwdRows(key){
   if(pi>=0) for(const x of rows){ const p=(x.id!=null&&S[x.id])?S[x.id][pi]:null; x.m=p!=null?p-x.r:0; if(p==null && x.id!=null && !x.b.includes("진입")) x.b.push("진입"); }
   return rows;
 }
-function renderAwDate(){   // 날짜 칸(달력) — 요일별 › 앱 · 앱 랭킹
+function renderAwDate(){   // 날짜 칸(달력) — 요일별 › 앱 · 앱 랭킹 · 시리즈 앱 연령별
   const el=document.getElementById("awdate"), now=document.getElementById("awdate-now"); if(!el) return;
+  const sage = src==="saage" && SAPP && SAPPN && SAGEDIDX && SAGEDIDX.dates.length;   // 이름표(표지 채우기)가 다 온 뒤에만 고르게
+  if(sage){
+    const ds=SAGEDIDX.dates, A=saageSrc(variant)||{}, k="AGE_"+sub+" "+saageSex(variant), latest=(A.listDates&&A.listDates[k])||A.date||ds[ds.length-1];
+    const newest=[ds[ds.length-1],SAPP.date,SAPPN.date].filter(Boolean).sort().pop();   // 웹툰·웹소설 중 가장 새 날 — 그 이전 날은 이 칩의 최신과 같아도 고정(칩을 바꿔도 고른 날이 유지되게)
+    el.hidden=false; now.hidden=!SAGE_DATE;
+    el.min=ds[0]; el.max=newest>latest?newest:latest; el.value=SAGE_DATE||latest;
+    el.setAttribute("aria-label","날짜 선택 (시리즈 앱 연령별)");
+    el.onchange=()=>{ const v=el.value; if(!v||v>=newest){ ++sageReq; SAGE_DATE=""; renderView(); } else setSageDate(v); };
+    now.onclick=()=>{ ++sageReq; SAGE_DATE=""; renderView(); };
+    return;
+  }
   const ark = src==="apprank" && APPRK && ARKIDX && ARKIDX.dates.length;
   if(ark){
     const ds=ARKIDX.dates, k=variant+"_"+sub, latest=(APPRK.tabDates&&APPRK.tabDates[k])||APPRK.date||ds[ds.length-1];
@@ -84,8 +98,35 @@ function setArkDate(v){   // 앱 랭킹 지난 날짜: 그날 파일을 받아 �
     .catch(()=>{ if(!has) ARKDAY[v]={date:v,tabs:{},tabDates:{}}; })   // 목록에 있는 날인데 못 받은 건(네트워크) 기억하지 않음 → 다시 고르면 다시 받음
     .then(()=>{
       if(tok!==arkReq) return;   // 그사이 다른 날짜·최신을 고름
-      if(!ARKDAY[v]){ if(src==="apprank") document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위를 불러오지 못했어요 — 다시 골라 주세요.</li>`; return; }
+      if(!ARKDAY[v]){ if(src==="apprank"){ renderView(); document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위를 불러오지 못했어요 — 다시 골라 주세요.</li>`; } return; }   // renderView: 달력 값을 보던 날로 되돌려 같은 날을 다시 고를 수 있게
       ARK_DATE=v; if(src==="apprank") renderView();
+    });
+}
+function ensureSageIdx(){   // 앱 연령별 달력에 고를 수 있는 날짜
+  if(!sageIdxLoading) sageIdxLoading=fetchJSON("data/series_app_age/index.json").then(d=>{SAGEDIDX=d&&Array.isArray(d.dates)?d:{dates:[]};}).catch(()=>{SAGEDIDX={dates:[]};});
+  return sageIdxLoading;
+}
+const sageData = v => { if(!SAGE_DATE) return saageSrc(v); const d=SAGEDAY[SAGE_DATE]; return (d&&d[saageNovel(v)?"novel":"comic"])||null; };   // 보고 있는 날짜의 웹툰·웹소설 쪽
+function sageFill(d){   // 날짜 파일 행: 빠진 표지를 이름표(웹툰 SAPP.names · 웹소설 SAPPN.names)로 채움 — 같은 제목이라도 웹툰·웹소설 표지는 따로
+  const nm=t=>String(t||"").replace(/\s+/g,"").toLowerCase();
+  for(const [kind,S] of [["comic",SAPP],["novel",SAPPN]]){
+    const K=d&&d[kind]; if(!K||!K.age) continue; const N=(S&&S.names)||{};
+    for(const g in K.age) K.age[g]=(K.age[g]||[]).map(x=>{ if(x.th) return x; const n=N[nm(x.t)]; return n&&n.th?{...x,th:n.th}:x; });
+  }
+  return d;
+}
+function setSageDate(v){   // 앱 연령별 지난 날짜: 그날 파일을 받아 온 뒤 그림(기록 없는 날은 빈 목록 + 안내)
+  const tok=++sageReq;
+  if(SAGEDAY[v]){ SAGE_DATE=v; renderView(); return; }
+  document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위 불러오는 중…</li>`;
+  const has=SAGEDIDX&&SAGEDIDX.dates.includes(v);
+  (has?fetchJSON(`data/series_app_age/${v}.json`):Promise.reject(new Error("no file")))
+    .then(d=>{ SAGEDAY[v]=sageFill(d&&typeof d==="object"?d:{date:v}); })
+    .catch(()=>{ if(!has) SAGEDAY[v]={date:v}; })   // 목록에 있는 날인데 못 받은 건(네트워크) 기억하지 않음 → 다시 고르면 다시 받음
+    .then(()=>{
+      if(tok!==sageReq) return;   // 그사이 다른 날짜·최신을 고름
+      if(!SAGEDAY[v]){ if(src==="saage"){ renderView(); document.getElementById("board").innerHTML=`<li class="empty">${esc(dot(v))} 순위를 불러오지 못했어요 — 다시 골라 주세요.</li>`; } return; }   // renderView: 달력 값을 보던 날로 되돌려 같은 날을 다시 고를 수 있게
+      SAGE_DATE=v; if(src==="saage") renderView();
     });
 }
 let src="app", variant=null, sub="전체", platform="web", scat="전체장르", fMode="all", sMode="rank", query="", revWeek="";
@@ -147,9 +188,13 @@ const SOURCES = {
   series:  { label:"시리즈", variants:[["comic","웹툰"],["novel","웹소설"]], subs:()=>PERIODS, data:(v,s)=>SERIES&&SERIES[v]&&SERIES[v][platform]&&SERIES[v][platform][scat]&&SERIES[v][platform][scat][s], caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>platform==="app"?(A=>`${dot((A&&A.listDates&&A.listDates[sub+"_"+scat])||(A&&A.date)||"")} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · 앱(폰 화면) · ${scat} · 웹·모바일과 순위가 달라요 · 매일`)(v==="novel"?SAPPN:SAPP):`${dot(SERIES.date)} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · ${platform==="web"?"웹(PC)":"모바일"} · ${scat} · 자동` },
   promo:   { label:"무료·이벤트", variants:[["comic","웹툰"],["novel","웹소설"]], subs:()=>[["freeFromToday","오늘부터무료"],["timeDeal","타임딜"],["hourlyFree","매일무료"]], data:(v,s)=>PROMO&&PROMO[v]&&PROMO[v][s], caps:{badge:1,series:1}, filters:F_ONE, sorts:[], note:v=>`${dot(PROMO.date)} · 시리즈 ${v==="comic"?"웹툰":"웹소설"} · 무료·이벤트 · 자동` },
   // 시리즈 앱 연령별랭킹(폰, 10~50대 × 여성·남성, 하루 1번 갱신) — 웹툰 series_app.json · 웹소설(variant nf·nm) series_app_novel.json age["20대 여성"]
-  saage:   { label:"앱 연령별", variants:[["f","웹툰 여성"],["m","웹툰 남성"],["nf","웹소설 여성"],["nm","웹소설 남성"]], subs:()=>["10대","20대","30대","40대","50대"].map(a=>[a,a]), data:(v,s)=>{ const A=saageSrc(v); return A&&A.age&&A.age[s+" "+saageSex(v)]; }, caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>{ const A=saageSrc(v), k="AGE_"+sub+" "+saageSex(v), kind=saageNovel(v)?"웹소설":"웹툰(코믹스)"; return A&&A.age&&Object.keys(A.age).length?`${dot((A.listDates&&A.listDates[k])||A.date)} · 시리즈 앱 연령별랭킹(폰 화면) · ${kind} · 하루 1번 갱신 · ▲▼ = 앱 표시`:`시리즈 앱 연령별랭킹 · ${kind} · 아직 데이터 없음`; } },
+  saage:   { label:"앱 연령별", variants:[["f","웹툰 여성"],["m","웹툰 남성"],["nf","웹소설 여성"],["nm","웹소설 남성"]], subs:()=>["10대","20대","30대","40대","50대"].map(a=>[a,a]), data:(v,s)=>{ const A=sageData(v); return A&&A.age&&A.age[s+" "+saageSex(v)]; }, caps:{move:1,tiles:1,series:1,badge:1}, filters:F_MOVE, sorts:S_MOVE, note:v=>{ const A=sageData(v), g=sub+" "+saageSex(v), k="AGE_"+g, kind=saageNovel(v)?"웹소설":"웹툰(코믹스)";
+    if(SAGE_DATE&&!(A&&A.age&&A.age[g])) return `${dot(SAGE_DATE)} · 시리즈 앱 연령별랭킹 · ${kind} · 이 날짜엔 수집 기록이 없어요`;
+    return A&&A.age&&Object.keys(A.age).length?`${dot((A.listDates&&A.listDates[k])||A.date||SAGE_DATE)}${SAGE_DATE?" (지난 날짜)":""} · 시리즈 앱 연령별랭킹(폰 화면) · ${kind} · 하루 1번 갱신 · ▲▼ = 앱 표시`:`시리즈 앱 연령별랭킹 · ${kind} · 아직 데이터 없음`; } },
   // 앱에서만 나오는 홈 배너·이벤트 탭(폰 화면 캡처, series_app_promo.json). 지금 = 오늘 수집 때 떠 있던 것, 지난 것 = 그 뒤로 안 보인 것
-  sapromo: { label:"앱 배너·이벤트", variants:[["banner","홈 배너"],["event","이벤트"]], subs:()=>[["now","지금"],["past","지난 것"]], data:()=>[], caps:{promoimg:1}, filters:[], sorts:[], note:v=>SAPROMO&&SAPROMO.date?`${dot(v==="banner"?SAPROMO.today.bdate:SAPROMO.today.edate)} · 시리즈 앱 ${v==="banner"?"홈 맨 위 슬라이드":"이벤트 탭"}(코믹스) · 폰 화면 캡처 · 노출 기간은 2026.11.12부터 기록`:"시리즈 앱 배너·이벤트 · 아직 데이터 없음" },
+  sapromo: { label:"앱 웹툰 배너·이벤트", variants:[["banner","홈 배너"],["event","이벤트"]], subs:()=>[["now","지금"],["past","지난 것"]], data:()=>[], caps:{promoimg:1}, filters:[], sorts:[], note:v=>SAPROMO&&SAPROMO.date?`${dot(v==="banner"?SAPROMO.today.bdate:SAPROMO.today.edate)} · 시리즈 앱 ${v==="banner"?"홈 맨 위 슬라이드":"이벤트 탭"}(코믹스)${v!=="banner"&&SAPROMO.today.epartial?" · ⚠ 이날은 목록 일부만 받음":""} · 폰 화면 캡처 · 노출 기간은 2026.11.12부터 기록`:"시리즈 앱 배너·이벤트 · 아직 데이터 없음" },
+  // 웹소설(노블) 쪽 홈 배너·이벤트 탭(폰 화면 캡처, series_app_novel_promo.json) — 화면 꼴은 웹툰 쪽과 같음
+  sanpromo:{ label:"앱 웹소설 배너·이벤트", variants:[["banner","홈 배너"],["event","이벤트"]], subs:()=>[["now","지금"],["past","지난 것"]], data:()=>[], caps:{promoimg:1}, filters:[], sorts:[], note:v=>{ const T=(SANPROMO&&SANPROMO.today)||{}, d=v==="banner"?T.bdate:T.edate, w=`시리즈 앱 ${v==="banner"?"홈 맨 위 슬라이드":"이벤트 탭"}(노블·웹소설)`; return d?`${dot(d)} · ${w}${v!=="banner"&&T.epartial?" · ⚠ 이날은 목록 일부만 받음":""} · 폰 화면 캡처 · 노출 기간은 2026.12.13부터 기록`:`${w} · 아직 못 받았어요 — 매일 폰 수집 때 쌓여요`; } },
   revenue: { label:"매출순", variants:null, subs:()=>REVSUBS, data:(v,s)=>revenueWorkSet(s), caps:{revenue:1,badge:1}, filters:F_MIN, sorts:[["per","회차당순"],["total","총거래액순"],["deal","주단위거래액순"]], note:()=>`시리즈 거래 추정 · 단가=(대여×0.9+소장×0.1)×100 · 총거래액=다운수×단가 · 회차당=총거래액×0.9×0.6÷시리즈 회차수 · 주단위거래액=이번주−지난주 누적` },
   revchange:{ label:"매출 변동", variants:null, subs:()=>REVSUBS, data:(v,s)=>revenueWorkSet(s), caps:{revchange:1,badge:1}, filters:F_MIN, sorts:[["gain","거래액 많은 순"],["loss","적은 순"]], note:()=>`주단위 거래액 · ${revWeekLabel()} · 이번주−지난주 누적 거래액 (연재요일 기준)` },
   cohort:  { label:"신작 월별", variants:null, subs:()=>{ const ms=cohortMonths(); return ms.length?ms.map(m=>[m,monthLabel(m)]):[[isoToday().slice(0,7),"불러오는 중"]]; }, data:(v,s)=>cohortRows(s), caps:{cohort:1,badge:1}, filters:F_MIN, sorts:CO_SORTS, note:()=>`론칭 월별 신작 성적 · 같은 시기(론칭 후 N주) 거래액 비교 · 아래 목록은 기준을 골라 그 달 순위 · 매일 자동 갱신` },
@@ -332,7 +377,7 @@ function cohortHtml(d){
   return `<div class="rev" title="${esc(lab)}"><span class="rev-full">${big}</span><span class="rev-per">${esc(small)}</span></div>`;
 }
 function ensureLW(){ if(LW) return Promise.resolve(); if(!lwLoading) lwLoading=fetchJSON("data/launch_weeks.json").then(d=>{LW=d;}).catch(()=>{LW={works:{}};}); return lwLoading; }
-const GROUPS=[["naver","네이버웹툰",["app","appgenre","weekday","apprank","revenue","newworks","cohort","revchange","done"]],["series","시리즈",["series","saage","promo","sapromo"]]];
+const GROUPS=[["naver","네이버웹툰",["app","appgenre","weekday","apprank","revenue","newworks","cohort","revchange","done"]],["series","시리즈",["series","saage","promo","sapromo","sanpromo"]]];
 let group="naver";
 const subLabel = s => (src==="app"||src==="appgenre") ? s : (SOURCES[src].subs().find(x=>x[0]===s)||[s,s])[1];
 const varLabel = () => { const vs=SOURCES[src].variants; return vs?(vs.find(x=>x[0]===variant)||["",""])[1]:""; };
@@ -430,6 +475,7 @@ function ensureAgenHist(){
   return agenhLoading;
 }
 function ensurePromo(){ if(PROMO) return Promise.resolve(); if(!promoLoading) promoLoading=fetchJSON("data/promo.json").then(d=>{PROMO=d;}).catch(()=>{PROMO={date:"",comic:{},novel:{}};}); return promoLoading; }
+function ensureSANPromo(){ if(SANPROMO) return Promise.resolve(); if(!sanPromoLoading) sanPromoLoading=fetchJSON("data/series_app_novel_promo.json").then(d=>{SANPROMO=d;}).catch(()=>{SANPROMO={date:"",banners:{},events:{},today:{}};}); return sanPromoLoading; }
 function ensureSAPromo(){ if(SAPROMO) return Promise.resolve(); if(!saPromoLoading) saPromoLoading=fetchJSON("data/series_app_promo.json").then(d=>{SAPROMO=d;}).catch(()=>{SAPROMO={date:"",banners:{},events:{},today:{}};}); return saPromoLoading; }
 function ensureSeriesDetails(){ if(SERIESDET&&SERIESEXTRA) return Promise.resolve(); if(!seriesDetLoading) seriesDetLoading=Promise.all([
     fetchJSON("data/series_details.json").then(d=>{SERIESDET=d;}).catch(()=>{SERIESDET={};}),
@@ -735,9 +781,11 @@ function selectSrc(k){
   if(k==="weekday" && (!APPWD||!SAPP)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; Promise.all([ensureAppWd(),ensureSApp()]).then(()=>{ if(src==="weekday"){ renderSubnav(); renderView(); } }); return; }
   if(k==="appgenre" && !AGEN){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureAgen().then(()=>{ if(src!=="appgenre") return; document.getElementById("gwsel").style.display=(AGEN_IDX&&AGEN_IDX.weeks.length>1)?"":"none"; renderSubnav(); renderView(); }); return; }
   if(k==="promo" && !PROMO){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensurePromo().then(()=>renderView()); return; }
-  if(k==="saage" && (!SERIES||!SAPPN)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSeriesAll().then(()=>{ if(src==="saage") renderView(); }); return; }
+  if(k==="saage" && (!SERIES||!SAPPN||!SAGEDIDX)){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; Promise.all([ensureSeriesAll(),ensureSageIdx()]).then(()=>{ if(src==="saage") renderView(); }); return; }
   if(k==="sapromo") ensureSeries();   // 이벤트 창의 작품 → 시리즈 상품번호(없으면 검색 링크)
   if(k==="sapromo" && !SAPROMO){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSAPromo().then(()=>{ if(src==="sapromo") renderView(); }); return; }
+  if(k==="sanpromo") ensureSeriesAll();   // 이벤트 창의 작품 → 시리즈 웹소설 상품번호(SAPPN 이름표, 없으면 검색 링크)
+  if(k==="sanpromo" && !SANPROMO){ document.getElementById("board").innerHTML=`<li class="empty">불러오는 중…</li>`; ensureSANPromo().then(()=>{ if(src==="sanpromo") renderView(); }); return; }
   if((k==="revenue"||k==="newworks"||k==="revchange"||k==="done") && (!SERIES||!SERIESDET||!DETAILS||((k==="revchange"||k==="newworks")&&!REVHIST))){ document.getElementById("board").innerHTML=`<li class="empty">${k==="newworks"?"신작":k==="revchange"?"매출 변동":k==="done"?"완결":"매출"} 데이터 불러오는 중…</li>`; Promise.all([ensureSeries(),ensureSeriesDetails(),ensureDetails(),ensureRevHist()]).then(()=>{ SNAMEIDX=null; renderView(); }); return; }
   if(k==="series") setupSeriesCtl();
   renderView();
@@ -1172,7 +1220,7 @@ function renderList(){
     ? `<b>주단위 거래액</b> ${esc(revWeekLabel())} · 이번주−지난주 누적 거래액 · 전주 대비(<span style="color:var(--up)">▲</span>/<span style="color:var(--down)">▼</span>)은 완전한 2주부터`
     : `단가=(대여×0.9+소장×0.1)×100 · 총거래액=다운수×단가 · 회차당=총거래액×0.9×0.6÷시리즈 회차수 · 주단위거래액=이번주−지난주 누적`;
   countEl.innerHTML=`${rows.length}개 작품`+(fMode!=="all"||query?` (${subLabel(sub)} ${total}개 중)`:"")+((sMode==="revenue"||caps.revenue||caps.revchange)?` · <span style="color:var(--faint)">${revNote}</span>`:"");
-  if(!rows.length){ board.innerHTML=`<li class="empty">${(((caps.gsort&&variant==="app"&&AWD_DATE)||(src==="apprank"&&ARK_DATE))&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 날짜는 이 탭·정렬의 수집 기록이 없어요 — 달력에서 다른 날을 골라 주세요.":(caps.gsort&&variant==="app"&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 정렬은 아직 수집 전이에요 — 매일 아침 폰 수집 때 함께 쌓여요.":caps.revchange?"아직 완전한 한 주가 안 끝났어요. 연재요일별로 순차 표시돼요(수 9/16, 목 9/17 …). 수집 다운수가 전날 누적이라 주 마감 다음날부터 잡힙니다.":"조건에 맞는 작품이 없어요."}</li>`; return; }
+  if(!rows.length){ board.innerHTML=`<li class="empty">${(((caps.gsort&&variant==="app"&&AWD_DATE)||(src==="apprank"&&ARK_DATE)||(src==="saage"&&SAGE_DATE))&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 날짜는 이 탭·정렬의 수집 기록이 없어요 — 달력에서 다른 날을 골라 주세요.":(caps.gsort&&variant==="app"&&!(SOURCES[src].data(variant,sub)||[]).length)?"이 정렬은 아직 수집 전이에요 — 매일 아침 폰 수집 때 함께 쌓여요.":caps.revchange?"아직 완전한 한 주가 안 끝났어요. 연재요일별로 순차 표시돼요(수 9/16, 목 9/17 …). 수집 다운수가 전날 누적이라 주 마감 다음날부터 잡힙니다.":"조건에 맞는 작품이 없어요."}</li>`; return; }
   const showRev = caps.revenue || sMode==="revenue";
   board.innerHTML=rows.map((d,i)=>{
     const rk = (caps.revenue||caps.revchange||caps.cohort) ? (d._rk||i+1) : d.r;
@@ -1186,11 +1234,12 @@ function renderList(){
 }
 /* 시리즈 앱 홈 배너·이벤트 카드: 캡처 이미지 + 이름 + 노출 기간(수집한 날 중 처음~마지막). 누르면 이벤트 창(openPromoModal) */
 const promoImg=f=>`data/series_app/${encodeURIComponent(f)}`;
+const promoNovel=()=>src==="sanpromo", promoData=()=>(promoNovel()?SANPROMO:SAPROMO);   // 앱 웹툰 / 웹소설 배너·이벤트
 const leftLabel=l=>{ const n=+((String(l).match(/^(\d+)일 남음$/)||[])[1]||0); return n>3650?"상시":l; };   // 끝없는 이벤트는 앱에 '26712일 남음'처럼 나옴
 const promoSpan=e=>{ const days=(e.days||[]).slice().sort(), first=days[0], last=days[days.length-1]; return `${first===last?dot(first):`${dot(first)} ~ ${dot(last)}`} · ${days.length}일`; };
 function renderPromoImg(){
-  const P=SAPROMO||{banners:{},events:{},today:{}}, ban=variant==="banner", all=(ban?P.banners:P.events)||{};
-  const nowKeys=((ban?P.today.banners:P.today.events)||[]).filter(k=>all[k]), nowSet=new Set(nowKeys);
+  const P=promoData()||{banners:{},events:{},today:{}}, ban=variant==="banner", all=(ban?P.banners:P.events)||{};
+  const nowKeys=((ban?(P.today||{}).banners:(P.today||{}).events)||[]).filter(k=>all[k]), nowSet=new Set(nowKeys);
   const lastDay=e=>(e.days||[]).slice().sort().pop()||"";
   let keys = sub==="now" ? nowKeys : Object.keys(all).filter(k=>!nowSet.has(k)).sort((a,b)=>lastDay(all[b]).localeCompare(lastDay(all[a])));
   if(query) keys=keys.filter(k=>{ const e=all[k], ws=e.info?e.info.secs.flatMap(s=>s.works.map(w=>w.t)).join(" "):""; return (k+" "+(e.t||"")+" "+(e.sub||"")+" "+ws).toLowerCase().includes(query); });   // 이벤트 대상 작품 이름으로도 찾음
@@ -1204,28 +1253,30 @@ function renderPromoImg(){
       ${!ban&&e.sub?`<div class="psub">${esc(e.sub)}</div>`:""}
       ${kv["혜택"]?`<div class="psub">🎁 ${esc(kv["혜택"])}</div>`:""}
       <div class="pdays">${!ban&&sub==="now"&&e.left?`<span class="badge b-deadline">${esc(leftLabel(e.left))}</span> `:""}${kv["기간"]?`기간 ${esc(kv["기간"])} · `:""}노출 ${promoSpan(e)}</div></div></li>`;
-  }).join("") || `<li class="empty">${sub==="now"?"오늘 받은 목록이 없어요":"아직 지난 것이 없어요 — 매일 쌓이면 여기에 보여요"}</li>`;
+  }).join("") || `<li class="empty">${sub==="now"?((ban?(P.today||{}).bdate:(P.today||{}).edate)?"오늘 받은 목록이 없어요":"아직 수집 전이에요 — 매일 폰 수집 때 쌓여요"):"아직 지난 것이 없어요 — 매일 쌓이면 여기에 보여요"}</li>`;
   board.onclick=e=>{ const c=e.target.closest("[data-pk]"); if(c) openPromoModal(c.dataset.pk); };
   board.onkeydown=e=>{ const c=e.target.closest("[data-pk]"); if(c&&(e.key==="Enter"||e.key===" ")){ e.preventDefault(); openPromoModal(c.dataset.pk); } };
 }
 /* 이벤트 창: 배너(또는 이벤트 칸) 이미지 · 눌렀을 때 첫 화면 캡처 · 기간/미션/혜택 · 구역별 대상 작품(시리즈 상품 링크) */
 function openPromoModal(k){
-  const P=SAPROMO||{banners:{},events:{}}, ban=variant==="banner", e=((ban?P.banners:P.events)||{})[k]; if(!e) return;
+  const P=promoData()||{banners:{},events:{}}, ban=variant==="banner", e=((ban?P.banners:P.events)||{})[k]; if(!e) return;
+  const nov=promoNovel(), kind=nov?"novel":"comic";   // 작품 종류: 칸 꼬리표(COMIX·NOVEL·EBOOK, 2026-12-13~) → 없으면 보고 있는 쪽. 같은 제목 웹툰·웹소설은 상품번호가 다름
+  const kOf=w=>w.k==="COMIX"?"comic":w.k==="NOVEL"?"novel":/^E-?BOOK$/.test(w.k||"")?"ebook":kind;
   const info=e.info||{secs:[],kv:{}}, title=ban?k:(e.t||k);
   const nm=t=>String(t||"").replace(/\s+/g,"").toLowerCase();
-  const idOf=t=>{ const x=SAPP&&SAPP.names&&SAPP.names[nm(t)]; if(x&&x.id) return x.id; const c=SERIES?(seriesNameIndex()[normName(t)]||[]).find(y=>y.kind==="comic"):null; return c?c.pn:0; };
-  const wurl=t=>{ const id=idOf(t); return id?`https://series.naver.com/comic/detail.series?productNo=${id}`:`https://series.naver.com/search/search.series?t=all&fs=comic&q=${encodeURIComponent(t)}`; };
+  const idOf=(t,kd)=>{ if(kd==="ebook") return 0; const A=kd==="novel"?SAPPN:SAPP, x=A&&A.names&&A.names[nm(t)]; if(x&&x.id) return x.id; const c=SERIES?(seriesNameIndex()[normName(t)]||[]).find(y=>y.kind===kd):null; return c?c.pn:0; };
+  const wurl=(t,kd)=>{ const id=idOf(t,kd); return id?`https://series.naver.com/${kd}/detail.series?productNo=${id}`:`https://series.naver.com/search/search.series?t=all&fs=${kd}&q=${encodeURIComponent(t)}`; };
   const KVO=["기간","미션","혜택"], kvo=k=>{ const i=KVO.indexOf(k); return i<0?9:i; };   // 기간·미션·혜택 먼저, 주의·참고 사항은 뒤
   const kvh=Object.entries(info.kv||{}).sort((x,y)=>kvo(x[0])-kvo(y[0])).map(([a,b])=>`<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join("");
-  const secs=(info.secs||[]).map(s=>`<div class="pm-sec">${s.h?`<div class="pm-h">${esc(s.h)}</div>`:""}<ul class="pm-works">${s.works.map(w=>`<li><a href="${wurl(w.t)}" target="_blank" rel="noopener">${esc(w.t)}</a>${badgeHtml({b:w.b||[],s:0,r:0,id:null})}</li>`).join("")}</ul></div>`).join("");
+  const secs=(info.secs||[]).map(s=>`<div class="pm-sec">${s.h?`<div class="pm-h">${esc(s.h)}</div>`:""}<ul class="pm-works">${s.works.map(w=>`<li><a href="${wurl(w.t,kOf(w))}" target="_blank" rel="noopener">${esc(w.t)}</a>${kOf(w)!==kind?`<span class="psub"> · ${kOf(w)==="comic"?"웹툰":kOf(w)==="novel"?"웹소설":"이북"}</span>`:""}${badgeHtml({b:w.b||[],s:0,r:0,id:null})}</li>`).join("")}</ul></div>`).join("");
   const body=`<div class="pm">
     <div class="pm-pics">${e.img?`<img src="${promoImg(e.img)}" alt="">`:""}${e.det?`<a href="${promoImg(e.det)}" target="_blank" rel="noopener" title="크게 보기"><img src="${promoImg(e.det)}" alt="이벤트 화면"></a>`:""}</div>
     <div class="pm-info">
-      <div class="mrank">시리즈 앱 · ${ban?"홈 배너":"이벤트"}</div>
+      <div class="mrank">시리즈 앱${nov?" 웹소설":""} · ${ban?"홈 배너":"이벤트"}</div>
       <h3 class="mtitle" id="mTitle">${esc(title)}</h3>${!ban&&e.sub?`<div class="psub">${esc(e.sub)}</div>`:""}
       <div class="pdays">노출 ${promoSpan(e)}${!ban&&e.left?` · 앱 표시 ${esc(leftLabel(e.left))}`:""}</div>
       ${kvh?`<dl class="pm-kv">${kvh}</dl>`:""}
-      ${secs||`<p class="pdays">${e.info?(kvh?"":"글자로 된 내용이 없는 이벤트예요 — 화면 캡처를 보세요"):"이벤트 내용은 다음 수집 때 채워져요"}</p>`}
+      ${secs||`<p class="pdays">${e.info?(e.info.open==="viewer"?"누르면 이벤트 화면이 아니라 작품 뷰어로 바로 열리는 배너예요(광고 등)":kvh?"":"글자로 된 내용이 없는 이벤트예요 — 화면 캡처를 보세요"):"이벤트 내용은 다음 수집 때 채워져요"}</p>`}
     </div></div>`;
   document.querySelector(".modal-card").classList.add("wide");
   document.getElementById("modalBody").innerHTML=body;
