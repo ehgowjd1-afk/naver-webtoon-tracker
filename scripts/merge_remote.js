@@ -56,6 +56,8 @@ function mergeDetails(mine, rem) {
     if (!m) { mine[id] = r; n++; continue; }
     if (newer(r.favAt, m.favAt)) { m.fav = r.fav; m.favAt = r.favAt; n++; }
     if (newer(r.epAt, m.epAt)) { for (const f of ["ep", "epAt", "epGap", "free", "paid"]) if (r[f] !== undefined) m[f] = r[f]; n++; }
+    // 연재 상태(day·dayWas)·런칭일(launch·launchEst)은 클라우드가 매일 고침(infoAt 도장) — 오래된 사본(성인 수집)이 덮어 되돌리지 않게
+    if (newer(r.infoAt, m.infoAt)) { for (const f of ["day", "dayWas", "launch", "launchEst", "infoAt"]) { if (r[f] !== undefined) m[f] = r[f]; else delete m[f]; } n++; }
     // 내려감 표시(gone)는 클라우드가 판단 — 내가 모르면 따라가고, 표시 뒤에 회차를 다시 읽었으면(epAt이 더 새로우면) 해제
     if (r.gone && !m.gone && !newer(m.epAt, r.gone)) { m.gone = r.gone; m.adult = r.adult; n++; }
     if (m.gone && !r.gone && newer(r.epAt, m.gone)) { delete m.gone; n++; }

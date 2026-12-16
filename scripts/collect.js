@@ -59,7 +59,7 @@ async function keepAppRankTitles(out, idMap, nameMap){
     const idx = JSON.parse(fs.readFileSync(path.join(dir, "index.json"), "utf8"));
     for(const wk of idx.weeks||[]){ try{ const f = JSON.parse(fs.readFileSync(path.join(dir, `${wk}.json`), "utf8")); for(const c in f.charts||{}) for(const r of f.charts[c]||[]) if(r && r.id!=null && !r.th) ids.add(String(r.id)); }catch(e){} }
   }catch(e){}
-  let prev = {}; try{ prev = JSON.parse(fs.readFileSync(path.join(out, "lookup.json"), "utf8")).id || {}; }catch(e){}
+  let prev = {}; try{ const p = JSON.parse(fs.readFileSync(path.join(out, "lookup.json"), "utf8")); prev = Object.assign({}, p.keep || {}, p.id || {}); }catch(e){}
   let kept = 0, got = 0; const need = [];
   for(const id of ids){
     if(idMap[id] && idMap[id][1]) continue;
@@ -273,7 +273,8 @@ async function collectSeriesDetails(seriesData, existing){
 // 검색연동: 시리즈 미연동 웹툰을 '시리즈 통합검색'(로그아웃 공개, 클라우드 가능)으로 찾아 series_extra.map에 연결.
 // 랭킹에 없는 신작도 연결 → collectSeriesDetails가 매일 다운수 갱신. map 키=normName(프론트 연동키와 동일).
 const _normName  = s => String(s||"").replace(/\s*\[[^\]]*\]\s*$/, "").replace(/\s+/g, "");
-const _normMatch = s => { s=String(s||""); let p; do{ p=s; s=s.replace(/\s*[\[(<][^\])>]*[\])>]\s*$/, ""); }while(s!==p); return s.replace(/\s+/g,"").toLowerCase(); };
+// 문장부호는 빼고 비교 — 시리즈 제목에만 「!」가 붙은 무조건 이혼한다(시리즈 「무조건 이혼한다! [독점]」)가 매일 검색만 하고 연결이 안 됐음(2026-12-16). 다른 판본·동명 작품은 pickSeriesHit 회차수 비교가 걸러 줌
+const _normMatch = s => { s=String(s||""); let p; do{ p=s; s=s.replace(/\s*[\[(<][^\])>]*[\])>]\s*$/, ""); }while(s!==p); return s.replace(/[\s!?！？.,·:;~～…'"‘’“”]+/g,"").toLowerCase(); };
 /* 시리즈 판본 고르기: 같은 이름 코믹이 여러 개(단행본·세트·[웹툰]·[컬러웹툰]·동명 다른 작품)면 회차수가 웹툰 총화와 가장 가까운 것.
    예전엔 이름 같은 첫 결과 → 기생수가 64화 판본, 하울링이 동명 다른 작품(56화)에 연결돼 총회차수·회차당 거래액이 틀렸음.
    회차수가 웹툰 총화의 0.8~1.25배(또는 ±3화) 밖이면 다른 판본으로 보고 연결 안 함(시리즈 없음이 틀린 연결보다 나음). */
@@ -348,6 +349,14 @@ async function collectDetails(existing){
   const todo = ids.filter(id => !details[id] || details[id].ep === undefined || details[id].launch === undefined); // 신규 or 스키마 미충족
   console.log("details:", todo.length, "신규 / ", ids.length, "전체");
   const CONC = 4;
+  // 성인작 런칭일: article/list(1화 날짜)는 로그인 필요라 비어 있었음 → 1화 가장 오래된 댓글 시각(adultLaunch). 비었거나 추정값이면 매일 다시
+  const NT = (()=>{ try{ return JSON.parse(fs.readFileSync(path.join(OUT,"app_weekday_newtrack.json"),"utf8")); }catch(e){ return null; } })();
+  let aln = 0;
+  // 추정값(launchEst "seen"=앱 신작 탭 첫 등장−1 / "cmt"=첫 댓글 시각)은 정확한 값이나 더 나은 근거(cmt→seen)로만 바꿈 — 매일 하루씩 흔들리지 않게
+  const setAdultLaunch = async (id, info) => { const o = details[id]; if(o.launch && !o.launchEst) return;
+    try{ const r = await adultLaunch(id, info, NT); if(!r) return;
+      if(o.launch && r.est && !(o.launchEst === "cmt" && r.est === "seen")) return;
+      if(o.launch !== r.launch || o.launchEst !== (r.est || undefined)){ o.launch = r.launch; if(r.est) o.launchEst = r.est; else delete o.launchEst; o.infoAt = runDate(); aln++; } }catch(e){} };
   for(let i=0;i<todo.length;i+=CONC){
     await Promise.all(todo.slice(i,i+CONC).map(async id=>{
       try{
@@ -368,12 +377,23 @@ async function collectDetails(existing){
           syn: (d.synopsis||"").replace(/\s+/g," ").trim().slice(0,220),
           novel: tags.some(t=>t.curationType==="NOVEL_ORIGIN")
         };
+        if(!launch) await setAdultLaunch(id, d);   // 1화 목록이 막힌 성인 신작은 첫날부터 댓글로 런칭일
       }catch(e){ /* skip */ }
     }));
     await sleep(50);
   }
   // 기존 작품 회차수(ep) 매일 갱신 — article/list totalCount("총 N화"). 랭킹에서 빠진 작품·검색전용 작품까지 details 전체 갱신(회차당 매출 기준값이라 최신 유지).
   const todoSet = new Set(todo);
+  /* info API(관심수 때문에 매일 부름)로 연재 상태·이름도 같이 갱신. day는 처음 수집 때만 저장돼 완결작이 「화요웹툰」으로 남았고,
+     lookup은 그날 요일·장르 목록으로만 새로 만들어 목록에서 빠진 완결작은 이름이 사라졌음(2026-12-16). 이름·표지는 lookup.keep에 따로 둠 —
+     lookup.id에 넣으면 로컬 검색연동(collect_local.js)이 lookup.id 전체를 매일 시리즈에서 검색해 요청이 늘어남. 사이트가 keep을 id에 합쳐 씀 */
+  const keep = collectDetails.keep = {};
+  const applyInfo = (id, info) => { if(!info) return;
+    if(info.favoriteCount!=null){ details[id].fav = info.favoriteCount; details[id].favAt = runDate(); }
+    const pd = info.publishDescription;
+    if(pd && pd !== details[id].day){ if(/완결/.test(pd) && details[id].day && !/완결/.test(details[id].day)) details[id].dayWas = details[id].day; details[id].day = pd; details[id].infoAt = runDate(); }   // 완결 전 마지막 연재 표기(「화요웹툰」「목, 일 연재」「매월 5일…」)는 dayWas로 남김(사이트 주간 거래액 주 구간 유지). infoAt = 병합(merge_remote)용 도장
+    if(info.titleName) keep[id] = [info.titleName, info.thumbnailUrl||"", (info.communityArtists||[]).map(a=>a.name).filter(Boolean).join(" / ")];
+  };
   const refresh = Object.keys(details).map(Number).filter(id => !todoSet.has(id));
   let rf = 0, rfa = 0;
   for(let i=0;i<refresh.length;i+=CONC){
@@ -384,15 +404,16 @@ async function collectDetails(existing){
         if(al.totalCount){ details[id].ep = al.totalCount; rf++;
           const sp = await episodeSplit(al, p => getJSON(`https://comic.naver.com/api/article/list?titleId=${id}&page=${p}&sort=DESC`, `https://comic.naver.com/webtoon/list?titleId=${id}`));   // 번호 빠짐(결번) 있어도 맞는 무료/유료
           details[id].paid = sp.paid; details[id].free = sp.free; details[id].epAt = runDate();   // 오늘 긁음 스탬프
-          try{ const info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); if(info && info.favoriteCount!=null){ details[id].fav = info.favoriteCount; details[id].favAt = runDate(); } }catch(e){}  // 관심수 매일 갱신(fav_history 추이용)
+          if(!details[id].launch || details[id].launchEst){ try{ const a1 = await getJSON(`https://comic.naver.com/api/article/list?titleId=${id}&page=1&sort=ASC`, `https://comic.naver.com/webtoon/list?titleId=${id}`); const f1 = (a1.articleList||[])[0]; if(f1 && f1.serviceDateDescription){ details[id].launch = f1.serviceDateDescription; delete details[id].launchEst; details[id].infoAt = runDate(); } }catch(e){} }   // 첫 수집 때 1화 목록이 한 번 실패한 비성인작(댓글로 추정됐거나 비어 있음)
+          try{ const info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); applyInfo(id, info); }catch(e){}  // 관심수 매일 갱신(fav_history 추이용)
         }
-        else { details[id].adult = true; try{ const info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); if(info && info.favoriteCount!=null){ details[id].fav = info.favoriteCount; details[id].favAt = runDate(); } }catch(_){}  const ep = await probeEpByComments(id); if(ep){ details[id].ep = adultEp(details[id], ep); details[id].cmtNo = ep; rfa++; } }
+        else { details[id].adult = true; let info = null; try{ info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); applyInfo(id, info); }catch(_){}  await setAdultLaunch(id, info);  const ep = await probeEpByComments(id); if(ep){ details[id].ep = adultEp(details[id], ep); details[id].cmtNo = ep; rfa++; } }
       }catch(e){ if(/ 404$/.test(e.message)){ details[id].gone = details[id].gone || runDate(); if(!/18/.test(details[id].age||"")) details[id].adult = false; return; }   // 404 = 네이버웹툰에서 내려간 작품(로그인해도 404, 시리즈 판매와는 별개 — 성인작은 401). 예전엔 40x를 전부 성인으로 봐서 15세 작품이 성인으로 잡힘(2026-11-01)
-        if(/ 40\d/.test(e.message)){ delete details[id].gone; details[id].adult = true; try{ const info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); if(info && info.favoriteCount!=null){ details[id].fav = info.favoriteCount; details[id].favAt = runDate(); } }catch(_){}  try{ const ep = await probeEpByComments(id); if(ep){ details[id].ep = adultEp(details[id], ep); details[id].cmtNo = ep; rfa++; } }catch(_){} } }   // 401/403 = 성인/차단 웹툰: article/list는 막혀도 info(관심수)·댓글API(회차수)는 로그아웃으로 열림 → fav 매일 갱신
+        if(/ 40\d/.test(e.message)){ delete details[id].gone; details[id].adult = true; let info = null; try{ info = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`); applyInfo(id, info); }catch(_){}  await setAdultLaunch(id, info);  try{ const ep = await probeEpByComments(id); if(ep){ details[id].ep = adultEp(details[id], ep); details[id].cmtNo = ep; rfa++; } }catch(_){} } }   // 401/403 = 성인/차단 웹툰: article/list는 막혀도 info(관심수)·댓글API(회차수)는 로그아웃으로 열림 → fav 매일 갱신
     }));
     await sleep(50);
   }
-  console.log("details ep 갱신:", rf, "일반 +", rfa, "성인(댓글API) /", refresh.length);
+  console.log("details ep 갱신:", rf, "일반 +", rfa, "성인(댓글API) /", refresh.length, "· 성인 런칭일(1화 댓글):", aln);
   return details;
 }
 
@@ -417,6 +438,30 @@ async function episodeSplit(al, fetchPage){
    평균 댓글(collectComments)은 예전처럼 댓글 추정 번호(cmtNo) 기준 최근 5화. */
 function adultEp(det, probe){ const est = probe - (det.epGap || 0); return Math.max(det.ep || 0, est); }
 /* 성인/차단 웹툰 회차수: article/list가 막혔을 때 댓글 count API로 최대 회차 추정(로그아웃 공개). 미리보기 제외 공개회차 기준. */
+/* 성인작 런칭일(로그아웃 공개 API만): 1화(info.firstArticle.no) 가장 오래된 댓글 10개 — 커서를 0번 댓글에 두고 그 뒤(prevSize)를 받음.
+   2026-12-16 검증(런칭일 아는 비성인 87작): 촘촘(3번째 댓글이 첫 댓글 15분 안)하면 첫 댓글 한국 날짜 = 런칭일(22시 공개·자정 공개 모두).
+   댓글이 듬성하면(첫 댓글이 다음 날 늦게 달리기도 함) 앱 신작 탭 첫 등장일−1(est "seen"), 그것도 없으면 첫 댓글이 21시 전이면 전날(est "cmt").
+   댓글 없음·실패면 null(비워 두고 다음 날 다시). 반환 {launch:"YY.MM.DD", est:false|"seen"|"cmt"} */
+async function adultLaunch(id, info, nt){
+  const no = (info && info.firstArticle && info.firstArticle.no) || 1, pid = `webtoon_${id}_${no}`;
+  const r = await fetch(`https://comic.naver.com/comment/api/community/v2/posts?pageId=${pid}&prevSize=10&nextSize=0&cursor=${encodeURIComponent(`KW-comic_webtoon:0-${pid}-0`)}`, { headers:{ "User-Agent":UA_PC, "Service-Ticket-Id":"comic_webtoon", "Referer":"https://comic.naver.com/" } });
+  if(!r.ok) return null;
+  const d = await r.json();
+  const ts = (((d && d.result) || {}).posts || []).map(p => Number(p.createdAt)).filter(t => t > 0).sort((a, b) => a - b);
+  if(!ts.length) return null;
+  const kst = t => new Date(t + 9*3600e3).toISOString();   // UTC 표기를 9시간 밀어 한국 시각 문자열로
+  const k0 = kst(ts[0]), day0 = k0.slice(0, 10);
+  const back1 = iso => new Date(Date.parse(iso + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
+  let iso, est = false;
+  if(ts.length >= 3 && ts[2] - ts[0] <= 15*60e3) iso = day0;   // 촘촘: 공개 직후 댓글
+  else {
+    const seen = nt && nt.src && nt.src[id] === "seen" && nt.first && nt.first[id], t0 = nt && nt.dates && nt.dates[0];
+    const byCmt = +k0.slice(11, 13) >= 21 ? day0 : back1(day0);
+    if(seen && t0 && seen > t0 && back1(seen) <= day0){ iso = back1(seen); est = "seen"; }   // 첫 댓글보다 늦은 공개일은 불가능 — 폰 수집이 며칠 빠져 첫 등장이 늦게 잡힌 경우 제외
+    else { iso = byCmt; est = "cmt"; }
+  }
+  return { launch: iso.slice(2).replace(/-/g, "."), est };
+}
 async function probeEpByComments(id){
   let maxNo=0;
   for(let s=1;s<=500;s+=30){
@@ -572,7 +617,7 @@ function updateRevenueHistory(dir, date, opts){
 function updateLaunchWeeks(dir, details, idMap){
   const read=(f,d)=>{ try{ return JSON.parse(fs.readFileSync(path.join(dir,f),"utf8")); }catch(e){ return d; } };
   let lw=read("launch_weeks.json",{v:2,since:"2026-09-02",works:{}}); if(lw.v!==2) lw={v:2,since:lw.since||"2026-09-02",works:{}};   // v2 = 연재요일 주(론칭 다음날 시작)로 맞춤 — 옛 값(론칭일 시작)은 버림
-  const rh=read("revenue_history.json",null), sd=read("series_details.json",{}), extra=read("series_extra.json",{});
+  const rh=read("revenue_history.json",null), sd=read("series_details.json",{}), extra=read("series_extra.json",{}), sIdx=seriesIndex(read("series.json",{}));
   if(!rh||!rh.dates) return null;
   const dates=rh.dates, idx={}; dates.forEach((x,i)=>idx[x]=i);
   const dayN=s=>{ const p=s.split("-").map(Number); return Date.UTC(p[0],p[1]-1,p[2])/864e5; };
@@ -582,13 +627,21 @@ function updateLaunchWeeks(dir, details, idMap){
   for(const id in details){
     const m=String(details[id].launch||"").match(/(\d{2})\.(\d{2})\.(\d{2})/); if(!m) continue;
     const L=`20${m[1]}-${m[2]}-${m[3]}`; if(L<lw.since) continue;
-    const name=(idMap[id]&&idMap[id][0])||(lw.works[id]&&lw.works[id].t); if(!name) continue;
+    const name=(idMap[id]&&idMap[id][0])||(lw.works[id]&&lw.works[id].t); if(!name) continue;   // idMap = lookup.id + keep(목록에서 빠진 완결·휴재작)
     const nn=_normName(name);
-    let pn=extra.link&&extra.link[nn]; if(pn===0){ skipped++; continue; }
-    if(!pn){ const c=((extra.map||{})[nn]||[]).find(x=>x.kind==="comic"&&sd[x.pn]&&sd[x.pn].dl); pn=c&&c.pn; }
-    const w=pn&&rh.works[pn]; if(!w){ skipped++; continue; }
+    // 판본은 작품마다 그 작품 총화로 확인 — link는 이름(normName) 키라 이름이 같은 두 작품이 한 판본을 같이 씀
+    // (2026-12-16: 위 아 애니멀스 [Original] 69화가 리메이크 「위 아 애니멀스」 27화 판본 다운수로 잡혔음 → 69화 판본으로 다시 고름)
+    const wEp=Number(details[id].ep)||0, cands=[...(sIdx[nn]||[]), ...((extra.map||{})[nn]||[])];   // 후보 = 시리즈 랭킹 + 검색연동(refreshSeriesLinks와 같음)
+    const fitsW=p=>!(wEp>0)||!(sd[p]&&Number(sd[p].ep)>0)||epFits(Number(sd[p].ep), wEp);
+    let pn=extra.link&&extra.link[nn];
+    if(pn===0&&wEp>0) pn=bestSeriesLink(cands, sd, wEp)||0;   // link 0은 이름 같은 첫 작품 기준 — 이 작품 총화로 다시
+    else if(pn&&!fitsW(pn)) pn=bestSeriesLink(cands, sd, wEp)||0;   // 이름 같은 다른 작품 판본 → 이 작품 총화에 맞는 것(없으면 0)
+    if(pn==null) pn=bestSeriesLink(cands, sd, wEp);   // link 없음(목록에서 빠진 작품 등) → 후보 중 총화에 맞는 것
+    const old0=lw.works[id]; if(old0&&String(old0.pn)!==String(pn||"")&&!fitsW(old0.pn)){ delete lw.works[id]; }   // 예전에 다른 판본으로 저장된 값(총화가 안 맞음)은 지움
+    if(!pn){ skipped++; continue; }
+    const w=rh.works[pn]; if(!w){ skipped++; continue; }
     const fi=w.dl.findIndex(v=>v!=null); if(fi<0) continue;
-    const lag=dayN(dates[fi])-dayN(L), fresh=lag>0&&lag<=7;
+    const lag=dayN(dates[fi])-dayN(L), fresh=lag>0&&lag<=8;   // 첫 기록이 1주차 끝(L1+7 = 론칭+8일) 안이면 론칭 누적 = 0. 주 시작을 L1로 옮길 때(16c3936d) 7로 남아 론칭 8일 뒤 첫 기록(메모리 다이버)이 빠졌음
     const L1=addD(L,1);   // 론칭은 연재요일 하루 전 밤 → N주차 = 론칭 다음날(첫 연재요일)부터 7일씩 = 사이트 연재요일 주와 같은 구간
     const at=dt=>{ if(fresh&&dt<=L1) return 0; const i=idx[dt]; if(i==null||i<fi) return null; return dlAt(w,i); };   // 데뷔 주 시작 = 0(론칭 밤 다운로드도 1주차에 넣음)
     const old=(lw.works[id]&&String(lw.works[id].pn)===String(pn))?lw.works[id].w:[], wk=[];
@@ -716,7 +769,7 @@ function parseSeriesSearch(html){
   let m; while(m=re.exec(html)){ const kind=m[1], pn=Number(m[2]); const title=m[3].replace(/<[^>]*>/g,"").replace(/\s+/g," ").trim(); if(title) out.push({pn, kind, title}); }
   return out;
 }
-module.exports = { seriesAll, parseSeries, parseSeriesMobile, SERIES_CATS, collectPromo, parsePromo, parseSeriesDetail, collectSeriesDetails, searchLinkWebtoons, parseDlNum, updateRevenueHistory, updateLaunchWeeks, updateEpHistory, updateFavHistory, isoDate, runDate, dataDate, fullRunOK, readHistory, mergeDetail, episodeSplit, fillMissingTitles, keepAppRankTitles, pickSeriesHit, bestSeriesLink, refreshSeriesLinks, epFits, adultEp, parseSeriesSearch, probeEpByComments, fetchVolumePrice, fillVolumePrices, isStopSale, stopSkip, collectEpCounts, updateCmtHistory };
+module.exports = { seriesAll, parseSeries, parseSeriesMobile, SERIES_CATS, collectPromo, parsePromo, parseSeriesDetail, collectSeriesDetails, searchLinkWebtoons, parseDlNum, updateRevenueHistory, updateLaunchWeeks, updateEpHistory, updateFavHistory, isoDate, runDate, dataDate, fullRunOK, readHistory, mergeDetail, episodeSplit, fillMissingTitles, keepAppRankTitles, pickSeriesHit, bestSeriesLink, refreshSeriesLinks, epFits, adultEp, parseSeriesSearch, probeEpByComments, adultLaunch, fetchVolumePrice, fillVolumePrices, isStopSale, stopSkip, collectEpCounts, updateCmtHistory };
 if (require.main === module) (async ()=>{
   const updated=new Date().toISOString(), date=isoDate();   // 랭킹·요일·장르 기록 날짜(기존 그대로)
   const hdate=runDate();   // 다운수·관심수·무료유료 히스토리 날짜(새벽 4시 전 실행이면 전날) — 수집 스탬프와 같은 값
@@ -765,9 +818,13 @@ if (require.main === module) (async ()=>{
   try { const full = fullRunOK(collectSeriesDetails.stats);   // 본수집 정상 여부 = 이번 실행이 비성인 다운수를 절반 이상 실제로 긁었는지
     const rh = updateRevenueHistory(OUT, hdate, {full}); if(rh) console.log("revenue history:", JSON.stringify(rh), "full:", full, JSON.stringify(collectSeriesDetails.stats||null)); } catch(e){ console.error("revenue history failed:", e.message); }   // 오늘 긁은 작품만 기록 + 정상이면 완료 날짜(lastFull) 표시
   try { console.log("앱 장르 주간 전용 작품(완결작 등) 표지:", JSON.stringify(await keepAppRankTitles(OUT, idL, nameL))); } catch(e){ console.error("app-rank titles failed:", e.message); }   // 덮어쓰기 전에 지난 lookup에서 이어 씀
-  fs.writeFileSync(path.join(OUT,"lookup.json"), JSON.stringify({ id:idL, name:nameL }));
+  // 그날 목록에 없는 details 작품(완결·휴재)의 이름·표지 — 오늘 info로 받은 것, 못 받았으면 어제 lookup(id·keep)에서 이어 씀
+  const keepOut = {}; { let prev = {}; try{ const p = JSON.parse(fs.readFileSync(path.join(OUT,"lookup.json"),"utf8")); prev = Object.assign({}, p.keep||{}, p.id||{}); }catch(e){}
+    for(const id in details){ if(idL[id] || details[id].gone) continue; const v = (collectDetails.keep||{})[id] || prev[id]; if(v && v[0]) keepOut[id] = v; }   // 네이버에서 내려간 작품(gone)은 빼서 예전처럼 목록에서 사라짐
+    console.log("목록에 없는 작품(완결·휴재) 이름 보관(lookup.keep):", Object.keys(keepOut).length); }
+  fs.writeFileSync(path.join(OUT,"lookup.json"), JSON.stringify({ id:idL, name:nameL, keep:keepOut }));
   fs.writeFileSync(path.join(OUT,"details.json"), JSON.stringify(details));
-  try { const lw = updateLaunchWeeks(OUT, details, idL); if(lw) console.log("launch weeks(신작 론칭 주차):", JSON.stringify(lw)); } catch(e){ console.error("launch weeks failed:", e.message); }   // 사이트 '신작 월별' — 150일 넘어도 남게 따로 보관
+  try { const lw = updateLaunchWeeks(OUT, details, Object.assign({}, keepOut, idL)); if(lw) console.log("launch weeks(신작 론칭 주차):", JSON.stringify(lw)); } catch(e){ console.error("launch weeks failed:", e.message); }   // 사이트 '신작 월별' — 150일 넘어도 남게 따로 보관
   try { const eh = updateEpHistory(OUT, hdate, details); if(eh) console.log("ep(무료/유료) history:", JSON.stringify(eh)); } catch(e){ console.error("ep history failed:", e.message); }
   try { const fh = updateFavHistory(OUT, hdate, details); if(fh) console.log("fav(관심수) history:", JSON.stringify(fh)); } catch(e){ console.error("fav history failed:", e.message); }
   fs.writeFileSync(path.join(OUT,"history.json"), JSON.stringify(hist));

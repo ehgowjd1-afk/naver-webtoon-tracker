@@ -29,7 +29,7 @@ function update(OUT, today) {
   const cand = new Set();
   for (const t of TABS) { for (const id in ((H.series || {})[t] || {})) cand.add(id); for (const id in ((NT.series || {})[t] || {})) cand.add(id); }
   for (const id of cand) {
-    const L = launchIso(det[id] && det[id].launch);
+    const L = !(det[id] && det[id].launchEst) && launchIso(det[id] && det[id].launch);   // 추정 런칭일(성인작 댓글 추정)은 빼고 앱 첫 등장일 유지 — 수집기 추정이 이 첫 등장일을 근거로 씀
     if (L) { first[id] = L; src[id] = "launch"; continue; }
     const prevF = NT.first && NT.first[id], s = seenNew(id);
     const f = [prevF, s].filter(Boolean).sort()[0];

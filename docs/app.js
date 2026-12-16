@@ -158,6 +158,9 @@ function seriesNameIndex(){
   if(SERIES||SERIESEXTRA) SNAMEIDX=idx;
   return idx;
 }
+/* link는 이름(normName) 키라 이름이 같은 두 웹툰이 한 판본을 같이 씀(위 아 애니멀스 [Original] 69화 ↔ 리메이크 27화) → 이 이름 웹툰의 총화로 판본 재확인(수집기 epFits·bestSeriesLink와 같은 규칙) */
+const epFitsW = (sEp, wEp) => !(wEp > 0 && sEp > 0) || Math.abs(sEp - wEp) <= 3 || (sEp >= wEp * 0.8 && sEp <= wEp * 1.25);
+const webtoonEp = name => { const id=LOOKUP.name?LOOKUP.name[name]:null; return (id!=null&&DETAILS&&DETAILS[id]&&Number(DETAILS[id].ep))||0; };
 function revenueFor(name, epOverride, selfPn){
   if(!SERIES||!SERIESDET) return null;
   let best;
@@ -165,9 +168,13 @@ function revenueFor(name, epOverride, selfPn){
   else {
   const cands=seriesNameIndex()[normName(name)]; if(!cands||!cands.length) return null;
   const lk=(SERIESEXTRA&&SERIESEXTRA.link)?SERIESEXTRA.link[normName(name)]:undefined;   // 수집기가 웹툰 총화와 회차수로 고른 판본(0=맞는 판본 없음 — 단행본·동명 다른 작품만 있음)
-  if(lk===0) return null;
+  const wEp=webtoonEp(name);   // 이 이름 웹툰의 총화
+  if(lk===0 && !(wEp>0)) return null;
   const pool=cands.map(c=>({...c,d:SERIESDET[c.pn]})).filter(x=>x.kind==="comic"&&x.d&&x.d.dl&&x.d.ep);   // 웹툰(코믹) 시리즈만 — 웹소설 매칭 제외(코믹 없으면 시리즈없음)
-  best=lk?pool.find(x=>x.pn===lk):pool[0];
+  best=lk?pool.find(x=>x.pn===lk):(lk===0?null:pool[0]);
+  if(wEp>0 && !(best && epFitsW(Number(best.d.ep), wEp))){   // 총화 안 맞음(이름 같은 다른 작품 판본) → 회차수 가장 가까운 판본, 그래도 안 맞으면 시리즈 없음
+    const near=pool.slice().sort((a,b)=>Math.abs(Number(a.d.ep)-wEp)-Math.abs(Number(b.d.ep)-wEp))[0];
+    best=near&&epFitsW(Number(near.d.ep), wEp)?near:null; }
   }
   if(!best) return null;
   const up=unitPrice(best.d, best.kind), dl=parseDl(best.d.dl), ep=(epOverride>0?epOverride:(best.d.ep||1)), total=dl*up;   // 단가 up=(대여×0.9+소장×0.1)×100 · 총거래액=다운수×단가
@@ -400,6 +407,7 @@ async function boot(){
   APP=R[0].status==="fulfilled"?R[0].value:{date:idx.latest,charts:{전체:[],여성:[],남성:[]}};
   WEEKDAY=R[1].status==="fulfilled"?R[1].value:{date:"",web:{},app:{}};
   LOOKUP=R[2].status==="fulfilled"?R[2].value:{id:{},name:{}};
+  try{ const K=LOOKUP.keep||{}; for(const id in K){ if(!LOOKUP.id[id]) LOOKUP.id[id]=K[id]; const n=K[id]&&K[id][0]; if(n&&LOOKUP.name[n]==null) LOOKUP.name[n]=+id; } }catch(e){}   // 그날 요일·장르 목록에 없는 완결·휴재작(수집기가 info API 이름으로 따로 보관) — 완결 탭·검색·신작에서 빠지지 않게
   try{ for(const v of ["web","app"]) (WEEKDAY[v]&&WEEKDAY[v].dailyPlus||[]).forEach(r=>DAILYPLUS.add(r.id)); }catch(e){}
 
   const wsel=document.getElementById("wsel"), wl=weekLabels(WEEKS);
@@ -537,7 +545,8 @@ function revSeriesFor(name, epOverride, selfPn){
 /* 연재요일 매핑 + 그 날짜가 속한 '연재요일 시작 주'의 시작일(YYYY-MM-DD). dow: 0=월..6=일 */
 const DOW_KO={"월":0,"화":1,"수":2,"목":3,"금":4,"토":5,"일":6};
 function parseDow(dayStr){ const m=String(dayStr||"").match(/[월화수목금토일]/); return m?DOW_KO[m[0]]:0; }   // 첫 연재요일(없으면 월=0)
-const dowOf = d => parseDow(DETAILS && d && d.id!=null && DETAILS[d.id] ? DETAILS[d.id].day : "");
+const dayOf = det => !det ? "" : (/완결/.test(det.day||"") && det.dayWas ? det.dayWas : det.day);   // 완결로 바뀐 작품은 마지막 연재요일(수집기 dayWas) — 주간 거래액 주 구간이 완결 뒤에 바뀌지 않게
+const dowOf = d => parseDow(DETAILS && d && d.id!=null && DETAILS[d.id] ? dayOf(DETAILS[d.id]) : "");
 function weekStart(dtStr, dow){ dow=dow||0; const p=(dtStr||"").split("-").map(Number); const dt=new Date(p[0],p[1]-1,p[2]); const cur=(dt.getDay()+6)%7; let diff=cur-dow; if(diff<0) diff+=7; dt.setDate(dt.getDate()-diff); return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0"); }
 function addDays(s,n){ const p=(s||"").split("-").map(Number); const d=new Date(p[0],p[1]-1,p[2]+n); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 const mdShort = s => { const p=(s||"").split("-"); return p.length<3?s:(+p[1])+"/"+(+p[2]); };  // "9/9"
@@ -565,7 +574,7 @@ function weeklyRevenueWeeks(name, dow, selfPn){
   // 론칭일(=연재요일 하루 전 밤 공개)·그다음 날에 시작하는 주는 시작값 0으로 계산(첫 기록이 론칭 뒤 7일 안일 때만 — 기존 작품은 해당 없음)
   const tid=selfPn?null:(LOOKUP.name&&LOOKUP.name[name]), lm=tid&&DETAILS&&DETAILS[tid]?String(DETAILS[tid].launch||"").match(/(\d{2})\.(\d{2})\.(\d{2})/):null;
   const L=lm?`20${lm[1]}-${lm[2]}-${lm[3]}`:null, fi=w.dl.findIndex(v=>v!=null);
-  const fresh=!!(L&&fi>=0&&dayNum(dates[fi])-dayNum(L)>0&&dayNum(dates[fi])-dayNum(L)<=7);
+  const fresh=!!(L&&fi>=0&&dayNum(dates[fi])-dayNum(L)>0&&dayNum(dates[fi])-dayNum(L)<=8);   // 1주차 끝(론칭+8일) 안 첫 기록 — 수집기 신작 월별과 같은 기준
   const weeks=[];
   if(fresh && dIdx[addDays(L,1)]==null && weekStart(addDays(L,1),dow)===addDays(L,1)){   // 첫 연재요일이 다운로드 기록 시작(9/9)보다 앞인 신작: 데뷔 주도 시작값 0으로
     const S=addDays(L,1), iE=dIdx[addDays(S,7)], b=iE!=null?dlAt(w,iE,dates):null;
@@ -899,7 +908,7 @@ function launchWeekDeals(d){
   const w=REVHIST.works[rv.pn], L=launchIso(d); if(!w||!L) return [];
   const dates=REVHIST.dates||[], idx={}; dates.forEach((x,i)=>idx[x]=i);
   const fi=w.dl.findIndex(v=>v!=null); if(fi<0) return [];
-  const lag=dayNum(dates[fi])-dayNum(L), fresh=lag>0&&lag<=7;   // 론칭 뒤 7일 안에 처음 잡힌 새 상품
+  const lag=dayNum(dates[fi])-dayNum(L), fresh=lag>0&&lag<=8;   // 1주차 끝(론칭+8일) 안에 처음 잡힌 새 상품 — 수집기 신작 월별과 같은 기준
   const L1=addDays(L,1);   // 연재요일 주(론칭 다음날 시작)에 맞춤 — 일반 주간 거래액·신작 월별과 같은 구간
   const at=dt=>{ if(fresh && dt<=L1) return {v:0,est:false}; const i=idx[dt]; if(i==null||i<fi) return null; return dlAt(w,i,dates); };
   const out=[];
@@ -1227,7 +1236,7 @@ function renderList(){
     const thumb=d.th?`<img class="thumb" loading="lazy" src="${esc(d.th)}" alt="">`:`<div class="thumb ph">🎬</div>`;
     return `<li class="rowli ${rk<=3?"top"+rk:""}" role="button" tabindex="0" data-i="${i}">
       <div class="rk tnum">${rk}</div>${thumb}
-      <div class="cell"><div class="ttl"><span class="name">${esc(d.name)}</span>${badgeHtml(d)}</div><div class="auth">${esc(d.a)}${caps.done&&DETAILS&&DETAILS[d.id]?` · <span style="color:var(--muted)">${esc(DETAILS[d.id].day||"")}${DETAILS[d.id].fav?" · 관심 "+DETAILS[d.id].fav.toLocaleString():""}</span>`:""}${(caps.newworks||caps.cohort)&&DETAILS&&DETAILS[d.id]&&DETAILS[d.id].launch?` · <span style="color:var(--accent)">🆕 ${esc(DETAILS[d.id].launch)}</span>`:""}</div>${caps.rknote&&d.n?`<div class="rknote">${esc(d.n)}</div>`:""}</div>
+      <div class="cell"><div class="ttl"><span class="name">${esc(d.name)}</span>${badgeHtml(d)}</div><div class="auth">${esc(d.a)}${caps.done&&DETAILS&&DETAILS[d.id]?` · <span style="color:var(--muted)">${esc(DETAILS[d.id].day||"")}${DETAILS[d.id].fav?" · 관심 "+DETAILS[d.id].fav.toLocaleString():""}</span>`:""}${(caps.newworks||caps.cohort)&&DETAILS&&DETAILS[d.id]&&DETAILS[d.id].launch?` · <span style="color:var(--accent)"${DETAILS[d.id].launchEst?' title="추정 — 1화 댓글 시각"':''}>🆕 ${DETAILS[d.id].launchEst?"≈":""}${esc(DETAILS[d.id].launch)}</span>`:""}</div>${caps.rknote&&d.n?`<div class="rknote">${esc(d.n)}</div>`:""}</div>
       ${caps.cohort ? cohortHtml(d) : (caps.revchange || (caps.newworks && (sMode==="deal"||sMode==="dgain"))) ? revChangeHtml(d) : showRev ? revHtml(d) : (caps.move?moveHtml(d.m):"")}
     </li>`;
   }).join("");
@@ -1330,7 +1339,7 @@ function detailHtml(det, name, id){
   const info=[];
   if(det.g) info.push(["장르", det.g + (det.dailyplus?" · 매일+":"")]);
   if(det.cp) info.push(["제작사", det.cp==="다중"?"여러 제작사":det.cp]);
-  if(det.launch) info.push(["런칭일", det.launch]);
+  if(det.launch) info.push(["런칭일", det.launch+(det.launchEst?" (추정 — 1화 댓글 시각)":"")]);
   const publish=[det.day,det.age].filter(Boolean).join(" · "); if(publish) info.push(["연재", publish]);
   if(det.gone) info.push(["상태", "네이버웹툰에서 내려감 ("+det.gone+" 확인) · 수치는 내려가기 전 값"]);
   if(det.star) info.push(["평균 별점", "★ "+det.star]);
@@ -1338,7 +1347,7 @@ function detailHtml(det, name, id){
   if(det.ep) info.push(["회차(총 N화)", det.ep+"화"]);
   if(det.fav) info.push(["관심", det.fav.toLocaleString()+"명"]);
   const rv = name ? revenueFor(name) : null;
-  if(rv){ info.push(["시리즈 다운로드", rv.dlStr+" ("+(rv.kind==="comic"?"웹툰":"웹소설")+")"]); info.push(["단가", Math.round(rv.up).toLocaleString()+"원/다운"+(rv.own?" (대여 "+rv.rent+"·소장 "+rv.own+"쿠키, 대여90%)":" (기본 대여3·소장5)")]); info.push(["거래 추정", "총거래액 "+wonFmt(rv.full)+" · 회차당 "+wonFmt(rv.per)+" (시리즈 "+rv.ep+"화)"]); const wd=weeklyRevenue(name, parseDow(det.day), ""); if(wd) info.push(["주단위 거래액", (wd.est?"≈":"")+wonFmt(wd.deal)+" ("+mdShort(wd.ws)+"~"+mdShort(wd.we)+")"+(wd.hasPrev?" · 전주대비 "+(wd.estDelta?"≈":"")+(wd.dealDelta>0?"▲":wd.dealDelta<0?"▼":"±")+wonFmt(Math.abs(wd.dealDelta)):"")]); }
+  if(rv){ info.push(["시리즈 다운로드", rv.dlStr+" ("+(rv.kind==="comic"?"웹툰":"웹소설")+")"]); info.push(["단가", Math.round(rv.up).toLocaleString()+"원/다운"+(rv.own?" (대여 "+rv.rent+"·소장 "+rv.own+"쿠키, 대여90%)":" (기본 대여3·소장5)")]); info.push(["거래 추정", "총거래액 "+wonFmt(rv.full)+" · 회차당 "+wonFmt(rv.per)+" (시리즈 "+rv.ep+"화)"]); const wd=weeklyRevenue(name, parseDow(dayOf(det)), ""); if(wd) info.push(["주단위 거래액", (wd.est?"≈":"")+wonFmt(wd.deal)+" ("+mdShort(wd.ws)+"~"+mdShort(wd.we)+")"+(wd.hasPrev?" · 전주대비 "+(wd.estDelta?"≈":"")+(wd.dealDelta>0?"▲":wd.dealDelta<0?"▼":"±")+wonFmt(Math.abs(wd.dealDelta)):"")]); }
   let h="";
   if(info.length) h+=`<div class="mrows">`+info.map(([k,v])=>`<div class="mrow"><span class="mk">${k}</span><span class="mv">${esc(v)}</span></div>`).join("")+`</div>`;
   const kws=(det.k||[]).slice(); if(det.novel) kws.push("소설원작");

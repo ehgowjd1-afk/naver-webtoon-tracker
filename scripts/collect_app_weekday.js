@@ -43,8 +43,14 @@ function setSort(label) {   // 상단 정렬 바텀시트에서 고름(열리는
   return sortLabel(dump()) === label;
 }
 function openHome() {
-  adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'webtoonkr://default?version=1'", P.PKG);
-  if (!P.waitFocus(/main\.MainActivity/)) throw new Error("앱 홈이 안 열림");
+  // 첫 시도에 홈이 안 뜨는 일이 있음(2026-12-16 10:12 — 요일별은 바로 실패해 30개 목록을 다 놓쳤고, 같은 시각 앱 랭킹은 다시 시도해 성공) → 앱 랭킹처럼 3번까지
+  let ok = false;
+  for (let k = 0; k < 3 && !ok; k++) {
+    if (k) { log("  앱 홈이 안 열림 — 다시"); P.back(); wait(1500); }
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'webtoonkr://default?version=1'", P.PKG);
+    ok = P.waitFocus(/main\.MainActivity/);
+  }
+  if (!ok) throw new Error("앱 홈이 안 열림(3번 시도)");
   wait(2500);
   let nodes = dump(); if (dismissPopups(nodes)) nodes = dump();
   const web = nodes.find((n) => n.d === "웹툰" && n.b.length && n.b[1] > 1900);   // 아래 '웹툰' 탭
