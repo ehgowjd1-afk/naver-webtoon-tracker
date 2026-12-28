@@ -27,6 +27,10 @@ const AUTO = args.includes("--auto");
 const CDP = args.includes("--cdp");
 const FAVONLY = args.includes("--favonly"); // 성인 관심수만 갱신(다운수 재수집 스킵, cdpDate 스킵 무시)
 const PRICEONLY = args.includes("--priceonly"); // 성인 단가(대여/소장 쿠키)만 수집(다운수·무료유료 스킵, cdpDate 스킵 무시)
+const IDS = ((args.find(a => a.startsWith("--ids=")) || "").split("=")[1] || "").split(",").filter(Boolean);   // 성인 무료/유료·관심수를 이 작품만(성인 신작 보충용 — adult_newcheck.js)
+const PNS = ((args.find(a => a.startsWith("--pns=")) || "").split("=")[1] || "").split(",").filter(Boolean);   // 성인 시리즈 다운수를 이 상품만(성인 신작 보충용 — --favonly와 같이 써도 다운수 수집, "오늘 성인 수집 완료" 표시는 안 찍음)
+// --link=<base64url JSON [{key,pn}]>: 시리즈 상품 연결 추가(성인 신작 보충용 — 이름에 쉼표·쌍점이 있어도 안전하게 base64)
+const LINKS = (() => { const v = (args.find(a => a.startsWith("--link=")) || "").slice(7); if (!v) return []; try { return JSON.parse(Buffer.from(v, "base64url").toString("utf8")).filter(x => x && x.key && Number(x.pn)).map(x => ({ key: String(x.key), pn: Number(x.pn) })); } catch (e) { console.log("--link 해석 실패:", e.message); return []; } })();
 const MAX = Number((args.find(a => a.startsWith("--max=")) || "").split("=")[1] || 30);
 const STATE = path.join(__dirname, ".pw-state.json"); // 연령확인된 세션 상태(쿠키) 저장 — 자동수집 재사용용(git 제외)
 const RUN_DATE = C.runDate();   // 이번 실행 기준 날짜 고정(시작 시점) — "오늘 긁음" 스탬프와 히스토리 기록 날짜 일치(밤늦게 시작해 자정 넘겨도 어긋나지 않게)
@@ -91,6 +95,7 @@ async function collectAll(page, opts = {}) {
   const adultSet = new Set(extra.adult);
   // 대상 = '네이버웹툰 성인작품'(코믹)만. 웹소설은 제외(웹툰이 아니므로). 성인목록 or 아직 dl없는 코믹(신작 성인 잡기).
   let targets = [...new Set(Object.keys(pnKind).map(Number))].filter(pn => pnKind[pn] === "comic" && (adultSet.has(pn) || !(sd[pn] && sd[pn].dl)));
+  if (PNS.length) targets = targets.filter(pn => PNS.includes(String(pn)));   // --pns: 그 상품만
   const nAll = targets.length;
   targets = targets.filter(pn => !C.stopSkip(sd[pn]));   // 판매중지로 확인된 상품은 30일간 스킵(그 뒤 재확인)
   const nStop = nAll - targets.length;
@@ -103,15 +108,15 @@ async function collectAll(page, opts = {}) {
   for (const pn of targets) {
     const kind = pnKind[pn] || (sd[pn] && sd[pn].kind) || "comic";
     const had = !!(sd[pn] && sd[pn].dl);
-    try { const pd = await scrapeDl(page, pn, kind); if (pd.stop) { sd[pn] = { ...(sd[pn] || { kind }), stop: today }; stopped++; } else if (pd.dl) { sd[pn] = C.mergeDetail(sd[pn], pd, kind); got++; if (!had) adultSet.add(pn); } } catch (e) {}
-    extra.seen[pn] = today;
-    done++;
+    try { const pd = await scrapeDl(page, pn, kind); extra.seen[pn] = today; if (pd.stop) { sd[pn] = { ...(sd[pn] || { kind }), stop: today }; stopped++; } else if (pd.dl) { sd[pn] = C.mergeDetail(sd[pn], pd, kind); got++; if (!had) adultSet.add(pn); } } catch (e) {}
+    done++;   // seen(오늘 본 상품)은 페이지를 제대로 읽었을 때만 — 시간 초과 등 실패를 "봤는데 다운수 없음(1천 미만)"으로 오해하지 않게(adult_newcheck.js)
+
     if (done % 10 === 0) { fs.writeFileSync(path.join(D, "series_details.json"), JSON.stringify(sd)); console.log("  " + done + "/" + targets.length + " (다운수 " + got + ")"); }
     await sleep(dmin + Math.floor(Math.random() * Math.max(0, dmax - dmin)));
   }
   extra.adult = [...adultSet];
   try { console.log("시리즈 판본 연결:", JSON.stringify(C.refreshSeriesLinks(extra, sd, series, readJSON("lookup.json", { id: {} }).id || {}, readJSON("details.json", {})))); } catch (e) {}   // 새로 다운수 생긴 성인 판본(예: 기생수 [웹툰])으로 연결 다시 고름
-  if (got > 0) extra.cdpDate = RUN_DATE;   // 오늘 성인 수집 완료 표시(하루 여러번 시도해도 1번만 수집) — 기록한 날짜 칸과 같은 날짜(자정 넘겨 끝나도 다음날 수집을 막지 않게)
+  if (got > 0 && !PNS.length) extra.cdpDate = RUN_DATE;   // 오늘 성인 수집 완료 표시(하루 여러번 시도해도 1번만 수집) — 기록한 날짜 칸과 같은 날짜(자정 넘겨 끝나도 다음날 수집을 막지 않게)
   fs.writeFileSync(path.join(D, "series_details.json"), JSON.stringify(sd));
   fs.writeFileSync(path.join(D, "series_extra.json"), JSON.stringify(extra));
   const rh = C.updateRevenueHistory(D, RUN_DATE);   // 이번에 새로 긁은 성인작만 기록 — 안 긁은 비성인작에 어제 값을 베껴 쓰지 않음
@@ -124,6 +129,7 @@ async function collectAdultCharge(page, opts = {}) {
   const { dmin = 1500, dmax = 3500, cap = Infinity } = opts;
   const det = readJSON("details.json", {});
   let ids = Object.keys(det).filter(id => det[id] && det[id].adult === true && !det[id].gone);   // 네이버웹툰에서 내려간 작품은 회차 목록이 404라 제외(클라우드가 매일 확인해 돌아오면 해제)
+  if (IDS.length) ids = ids.filter(id => IDS.includes(id));   // --ids: 그 작품만
   if (ids.length > cap) ids = ids.slice(0, cap);
   console.log("성인 웹툰 무료/유료 대상 " + ids.length + "개");
   try { await page.goto("https://comic.naver.com/", { waitUntil: "domcontentloaded", timeout: 30000 }); } catch (e) {}
@@ -204,14 +210,20 @@ async function collectAdultPrices(page, opts = {}) {
     if (PUSH) { try { execSync(`git -C "${ROOT}" pull --rebase --autostash -X theirs origin main`, { stdio: "inherit" }); } catch (e) {} }
     if (!FAVONLY && !PRICEONLY && readJSON("series_extra.json", {}).cdpDate === RUN_DATE) { console.log("✅ 오늘 이미 성인 수집 완료 — 스킵(하루 1번)"); await browser.close(); return; }
     if (!(await adultOk(context))) { console.log("❌ 아직 성인 접근 안 됨(연령확인 대기) — 다음 재시도 때 다시 시도합니다."); await browser.close(); process.exit(2); }
+    if (LINKS.length) {   // --link: 새로 찾은 시리즈 상품을 연결 목록(map)에 넣음 — pull 뒤에 넣어야 원격 변경과 충돌하지 않음
+      const ex = readJSON("series_extra.json", null);
+      if (ex) { ex.map = ex.map || {}; ex.owned = ex.owned || [];
+        for (const { key, pn } of LINKS) { const a = ex.map[key] || (ex.map[key] = []); if (!a.some(x => x.pn === pn)) a.push({ pn, kind: "comic" }); if (!ex.owned.includes(pn)) ex.owned.push(pn); }
+        fs.writeFileSync(path.join(D, "series_extra.json"), JSON.stringify(ex)); console.log("시리즈 상품 연결 추가:", LINKS.map(l => l.key + "→" + l.pn).join(", ")); }
+    }
     console.log(`✅ 진짜 크롬 세션으로 성인 접근 OK — ${PRICEONLY ? "단가만 수집" : FAVONLY ? "관심수만 갱신" : "최대 " + MAX + "개 수집"}(2~4.5초 간격)`);
-    const got = (FAVONLY || PRICEONLY) ? 0 : await collectAll(page, { cap: MAX, dmin: 2000, dmax: 4500 }); // 매일 전체 갱신용(적당히 천천히)
+    const got = (PRICEONLY || (FAVONLY && !PNS.length)) ? 0 : await collectAll(page, { cap: MAX, dmin: 2000, dmax: 4500 }); // 매일 전체 갱신용(적당히 천천히)
     let gotCharge = 0;
     if (!PRICEONLY) { try { gotCharge = await collectAdultCharge(page, { cap: MAX, dmin: 1500, dmax: 3500 }); } catch (e) { console.log("성인 무료/유료 실패:", e.message); } }
     let gotPrice = 0;
     if (!FAVONLY) { try { gotPrice = await collectAdultPrices(page, { cap: 3000 }); } catch (e) { console.log("성인 단가 실패:", e.message); } } // 단가는 1회성(own 있으면 스킵) — 첫 실행에 전부 채움
     await browser.close(); // CDP는 disconnect만 (사용자 크롬은 그대로 열려있음)
-    if (PUSH && (got > 0 || gotCharge > 0 || gotPrice > 0)) pushData();
+    if (PUSH && (got > 0 || gotCharge > 0 || gotPrice > 0 || IDS.length || PNS.length || LINKS.length)) pushData();   // 보충 실행(--ids/--pns/--link)은 받은 게 없어도 고친 파일(seen·연결)을 남겨 두지 않게 커밋 시도(바뀐 게 없으면 커밋 스킵)
     return;
   }
 
