@@ -201,6 +201,12 @@ async function collectAdultPrices(page, opts = {}) {
 (async () => {
   // --cdp: 사용자가 직접 켠 '진짜 크롬'(원격 디버깅)에 붙어서, 사람이 로그인/연령확인한 세션으로 아주 천천히 조금씩 수집 (계정 부담 최소화)
   if (CDP) {
+    // 잠금: 성인 수집이 동시에 둘 돌면 같은 탭(pages()[0])에서 서로 페이지를 바꿔 엉뚱한 값을 읽음 → 이미 돌고 있으면 종료코드 3(adult_newcheck.js는 기다렸다 다시 함)
+    const LOCK = path.join(__dirname, ".adult.lock");
+    try { const [pid, t] = fs.readFileSync(LOCK, "utf8").split(" ").map(Number); let alive = false; try { process.kill(pid, 0); alive = true; } catch (e) {}
+      if (alive && Date.now() - t < 3 * 3600e3) { console.log(`⏳ 다른 성인 수집이 도는 중(PID ${pid}) — 끝`); process.exit(3); } } catch (e) {}   // 3시간 넘은 잠금은 PID 재사용으로 보고 무시
+    fs.writeFileSync(LOCK, `${process.pid} ${Date.now()}`);
+    process.on("exit", () => { try { if (fs.readFileSync(LOCK, "utf8").startsWith(process.pid + " ")) fs.unlinkSync(LOCK); } catch (e) {} });
     await healPages(); // 멈춘 탭 자동 복구(connectOverCDP가 hung 탭에 막히는 문제 방지)
     let browser;
     try { browser = await chromium.connectOverCDP("http://localhost:9222"); }

@@ -14,7 +14,7 @@
 //                  (이 파일은 데이터 파일을 직접 고치지 않음 — 수집기가 git pull 뒤에 넣어야 원격 변경과 충돌하지 않음).
 // 보충: 아침 성인 수집이 끝난 날(series_extra.cdpDate = 오늘)은 빠진 것만(--favonly --ids --pns --link),
 //       아침 수집을 안 한 날은 평소 성인 수집 전체를 돌림. 다른 수집기가 돌고 있으면 끝날 때까지 기다렸다가 다시 판정.
-//       수집 뒤에도 빠진 게 남으면 5분 뒤 다시(최대 3번). 23시(오늘 수집일 기준 절대 시각) 마감.
+//       실제로 수집한 뒤에도 빠진 게 남으면 5분 뒤 다시(최대 3번 — 인증 안 됨·크롬 연결 실패·다른 성인 수집 중(종료코드 2/1/3)은 횟수에 안 셈). 23시(오늘 수집일 기준 절대 시각) 마감.
 //
 // 작업 스케줄러 '웹툰 성인 신작 확인'(매일 16:00) → run_adult_newcheck.vbs(창 없이) → run_adult_newcheck.bat → 이 파일. 로그 scripts/adult_newcheck.log
 // 손으로: node scripts/adult_newcheck.js --dry   (판정만 — 알림·수집·파일 수정 없음)
@@ -44,6 +44,8 @@ const readLocal = f => JSON.parse(fs.readFileSync(path.join(D, f), "utf8"));
 const git = cmd => execSync(`git -C "${ROOT}" ${cmd}`, { encoding: "utf8", maxBuffer: 1 << 28, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
 const readOrigin = f => JSON.parse(git(`show ${REF}:docs/data/${f}`));
 let adult = new Map();   // 요일연재 성인작 id → 이름
+// 조사: 마지막 글자 받침 있으면 a(은/을), 없으면 b(는/를)
+const josa = (w, a, b) => { const c = String(w).trim().slice(-1).charCodeAt(0); return w + (c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 > 0 ? a : b); };
 const namesOf = ids => { const n = ids.map(id => adult.get(id) || id); return n.slice(0, 3).join(", ") + (n.length > 3 ? ` 외 ${n.length - 3}개` : ""); };
 
 /* 윈도우 알림(토스트). scenario=reminder라 '확인'을 누를 때까지 화면에 남음 */
@@ -148,11 +150,12 @@ function judge(src, found) {
   const miss = findMissing(det, ex, sd);
   const links = found.filter(f => miss.noProduct.includes(f.id));
   for (const f of links) miss.dl.push({ id: f.id, pns: [f.pn] });
-  const epIds = miss.ep.filter(id => det[id] && det[id].adult === true);   // 목록에 성인으로 있어야 성인 수집기가 받음
+  const epIds = miss.ep.filter(id => det[id] && det[id].adult === true);   // 무료/유료를 받을 수 있는 것(작품 목록에 성인으로 있어야 성인 수집기가 돎)
+  const epCannot = miss.ep.filter(id => !epIds.includes(id));             // 작품 목록에 성인 표시가 없어 오늘은 무료/유료를 못 받는 것
+  const dlIds = miss.dl.map(x => x.id);
   const pns = [...new Set(miss.dl.flatMap(x => x.pns))];
-  const workIds = [...new Set([...miss.ep, ...miss.dl.map(x => x.id)])];
-  const todo = cdpDone ? [...new Set([...epIds, ...miss.dl.map(x => x.id)])] : workIds.filter(id => det[id] && det[id].adult === true || miss.dl.some(x => x.id === id));   // 성인 수집기로 받을 수 있는 것
-  return { det, ex, sd, cdpDone, miss, epIds, pns, workIds, todo, links };
+  const todo = [...new Set([...epIds, ...dlIds])];                         // 성인 수집기로 받을 수 있는 작품
+  return { det, ex, sd, cdpDone, miss, epIds, epCannot, dlIds, pns, todo, links };
 }
 
 const autoDone = () => { try { return git(`log -30 --pretty=%s ${REF}`).split("\n").some(l => l.trim() === "auto: 랭킹 자동수집 " + TODAY); } catch (e) { return false; } };   // GitHub·18시 대타 같은 커밋 이름(collect_fallback.js PREFIX)
@@ -191,30 +194,37 @@ async function main() {
     found = await searchProducts(J.miss.noProduct, J.det);
     J = judge(src0, found);
   }
-  log(`아침 성인 수집 ${J.cdpDone ? "됨" : "안 됨"} · 무료/유료 빠짐 ${J.miss.ep.length}개 · 시리즈 다운수 빠짐 ${J.miss.dl.length}개(상품 ${J.pns.join(",") || "-"})`);
-  if (!J.workIds.length) { log("빠진 성인작 없음 — 끝"); return; }
-  if (!J.todo.length) { toast("네이버 성인웹툰: 오늘은 못 받아요", `${namesOf(J.workIds)} — 자동수집이 아직 작품 목록에 안 넣었어요. 내일 아침 성인 수집 때 들어가요.`); return; }
-
+  log(`아침 성인 수집 ${J.cdpDone ? "됨" : "안 됨"} · 무료/유료 빠짐 ${J.miss.ep.length}개(작품 목록에 성인 표시 없음 ${J.epCannot.length}) · 시리즈 다운수 빠짐 ${J.dlIds.length}개(상품 ${J.pns.join(",") || "-"})`);
+  if (!J.todo.length && !J.epCannot.length) { log("빠진 성인작 없음 — 끝"); return; }
+  const laterNote = j => j.epCannot.length ? ` ${josa(namesOf(j.epCannot), "은", "는")} 작품 목록에 성인 표시가 아직 없어 무료/유료가 내일 아침 들어가요.` : "";
+  if (!J.todo.length) { toast("네이버 성인웹툰: 오늘은 못 받아요", `${namesOf(J.epCannot)} — 자동수집이 아직 작품 목록에 성인으로 안 넣어서 오늘은 못 받아요. 내일 아침 성인 수집 때 들어가요.`); return; }
   const whatOf = j => j.cdpDone
-    ? `성인 신작 ${j.workIds.length}개(${namesOf(j.workIds)})의 ${[j.miss.ep.length ? "무료/유료 회차" : "", j.miss.dl.length ? "시리즈 다운수" : ""].filter(Boolean).join("·")}를 아직 못 받았어요.`
-    : `오늘 성인 수집이 아직이에요(요일연재 성인 ${j.miss.ep.length}개 빠짐).`;
-  const what = whatOf(J);
-  toast("네이버 성인웹툰: 크롬 성인 인증해 주세요", `${what} 디버그 크롬에서 성인 인증하면 자동으로 받아요(23시까지).`);
+    ? `성인 신작 ${j.todo.length}개(${namesOf(j.todo)})의 ${[j.epIds.length ? "무료/유료 회차" : "", j.dlIds.length ? "시리즈 다운수" : ""].filter(Boolean).join("·")}를 아직 못 받았어요.`
+    : `오늘 성인 수집이 아직이에요(요일연재 성인 ${j.todo.length}개 빠짐).`;
+  toast("네이버 성인웹툰: 크롬 성인 인증해 주세요", `${whatOf(J)} 디버그 크롬에서 성인 인증하면 자동으로 받아요(23시까지).${laterNote(J)}`);
   if (DRY) return;
 
-  // 3) 성인 인증될 때까지 5분마다 확인 → 되면 보충 수집(빠진 게 남으면 최대 3번)
+  // 3) 성인 인증될 때까지 5분마다 확인 → 되면 보충 수집(실제로 수집한 뒤에도 빠진 게 남으면 최대 3번)
   const firstAt = Date.now();
-  const startIds = J.todo, startEp = J.miss.ep.filter(id => J.todo.includes(id)).length, startDl = J.miss.dl.length;
-  const cannot = J.workIds.filter(id => !J.todo.includes(id));   // 작품 목록에 성인으로 없어 오늘은 못 받는 것(알림에만 적음)
-  let reminded = false, connFail = 0, runs = 0;
+  const startIds = J.todo, startEpIds = J.epIds, startDlIds = J.dlIds;
+  let reminded = false, connFail = 0, runs = 0, fails = 0, verified = false, idleTimeout = false, left = startIds;
+  const pushedOK = () => {   // 사이트 반영 확인: 로컬에만 있는 커밋이 없고, 커밋 안 된 데이터 수정도 없어야 함(fetch가 실패해도 아래 두 검사는 함)
+    try { git("fetch -q origin main"); } catch (e) {}
+    let ahead = 0, dirty = "";
+    try { ahead = Number(git("rev-list --count origin/main..HEAD").trim()); } catch (e) {}
+    try { dirty = git("status --porcelain --untracked-files=no docs/data").trim(); } catch (e) {}
+    return !ahead && !dirty;
+  };
   while (Date.now() < DEADLINE) {
-    if (!reminded && firstAt < REMIND && Date.now() >= REMIND) { reminded = true; toast("네이버 성인웹툰: 아직 성인 인증 전이에요", `${what} 23시까지 디버그 크롬에서 성인 인증하면 자동으로 받아요.`); }
-    const st = await adultVerified(J.epIds[0] || J.workIds[0]);
+    if (!reminded && !runs && !verified && firstAt < REMIND && Date.now() >= REMIND) { reminded = true; toast("네이버 성인웹툰: 아직 성인 인증 전이에요", `${whatOf(J)} 23시까지 디버그 크롬에서 성인 인증하면 자동으로 받아요.${laterNote(J)}`); }
+    const st = await adultVerified(J.epIds[0] || J.todo[0]);
+    if (st === 200) verified = true;
     connFail = st === 0 ? connFail + 1 : 0;
     if (st === 200 || connFail >= 3) {   // 연결만 계속 실패하면(멈춘 탭 등) 탭 복구를 하는 수집기에 맡겨 종료코드로 판단
-      if (!(await waitIdle())) break;
+      if (!(await waitIdle())) { idleTimeout = true; break; }
       J = judge(src(), found);   // 기다리는 동안 다른 수집이 받았을 수 있으니 다시 판정
-      if (!J.todo.filter(id => startIds.includes(id)).length) { toast("네이버 성인웹툰: 보충 완료", `빠졌던 ${namesOf(startIds)}를 다른 수집이 이미 받았어요.`); return; }
+      left = J.todo.filter(id => startIds.includes(id));
+      if (!left.length) { toast("네이버 성인웹툰: 보충 완료", `빠졌던 ${josa(namesOf(startIds), "을", "를")} 다른 수집이 이미 받았어요.${laterNote(J)}`); return; }
       const a = J.cdpDone
         ? ["--cdp", "--push", "--favonly", "--max=1000", `--ids=${J.epIds.join(",") || "0"}`,   // --ids=0: 무료/유료는 받을 게 없을 때(빈 값이면 성인 전체를 다시 돎)
           ...(J.pns.length ? [`--pns=${J.pns.join(",")}`] : [])]
@@ -224,25 +234,30 @@ async function main() {
       const r = spawnSync(process.execPath, [path.join(__dirname, "collect_adult_pw.js"), ...a], { cwd: ROOT, stdio: "inherit", windowsHide: true });
       log("보충 수집 끝 · 종료코드", r.status);
       connFail = 0;
-      if (r.status === 2) { log("수집기가 성인 접근을 못 함(인증 안 됨) — 다시 기다림"); await sleep(5 * 60e3); continue; }
+      if (r.status !== 0) {   // 2 = 성인 인증 안 됨, 3 = 다른 성인 수집이 도는 중, 1/null = 크롬 연결 실패 등 → 수집을 못 한 것이라 횟수로 안 셈
+        fails++;
+        log(`수집기가 수집하지 못함(종료코드 ${r.status}) — 5분 뒤 다시`);
+        await sleep(5 * 60e3);
+        continue;
+      }
       runs++;
-      let pushed = true;
-      try { git("fetch -q origin main"); pushed = Number(git("rev-list --count origin/main..HEAD").trim()) === 0; } catch (e) {}
+      const pushed = pushedOK();
       J = judge(readLocal, found);
-      const left = J.todo.filter(id => startIds.includes(id));
+      left = J.todo.filter(id => startIds.includes(id));
       if (!left.length || runs >= 3) {
-        const det2 = J.det, ex2 = J.ex, sd2 = J.sd;
-        const detail = startIds.length <= 3 ? " — " + startIds.map(id => { const d = det2[id] || {}; const pn = (ex2.link || {})[norm(adult.get(id))]; const s = pn && sd2[pn]; return `${adult.get(id)} ${d.ep || "?"}화(무료 ${d.free ?? "?"}·유료 ${d.paid ?? "?"})${s && s.dl ? ` 다운로드 ${s.dl}` : ""}`; }).join(", ") : "";
-        const okEp = startEp - J.miss.ep.filter(id => startIds.includes(id)).length, okDl = startDl - J.miss.dl.filter(x => startIds.includes(x.id)).length;
-        toast(left.length ? "네이버 성인웹툰: 일부만 받았어요" : "네이버 성인웹툰: 보충 완료",
-          `무료/유료 ${okEp}/${startEp} · 시리즈 다운수 ${okDl}/${startDl}${detail}${left.length ? ` · 못 받음: ${namesOf(left)}` : ""}${cannot.length ? ` · 작품 목록에 없어 내일: ${namesOf(cannot)}` : ""}${pushed ? "" : " · ⚠ 사이트 반영(푸시)이 안 됐어요"}`);
+        const okEp = startEpIds.filter(id => !J.miss.ep.includes(id)).length, okDl = startDlIds.filter(id => !J.dlIds.includes(id)).length;
+        const detail = startIds.length <= 3 ? " — " + startIds.map(id => { const d = J.det[id] || {}; const pn = (J.ex.link || {})[norm(adult.get(id))]; const s = pn && J.sd[pn]; return `${adult.get(id)} ${d.ep || "?"}화(무료 ${d.free ?? "?"}·유료 ${d.paid ?? "?"})${s && s.dl ? ` 다운로드 ${s.dl}` : ""}`; }).join(", ") : "";
+        const title = !left.length ? "보충 완료" : (okEp + okDl ? "일부만 받았어요" : "못 받았어요");
+        toast("네이버 성인웹툰: " + title,
+          `무료/유료 ${okEp}/${startEpIds.length} · 시리즈 다운수 ${okDl}/${startDlIds.length}${detail}${left.length ? ` · 못 받음: ${namesOf(left)}` : ""}${laterNote(J)}${pushed ? "" : " · ⚠ 사이트 반영(푸시)이 안 됐어요"}`);
         return;
       }
-      log(`${runs}번째 보충 뒤에도 빠짐: ${namesOf(left)} (종료코드 ${r.status}) — 5분 뒤 다시`);
+      log(`${runs}번째 보충 뒤에도 빠짐: ${namesOf(left)} — 5분 뒤 다시`);
     }
     await sleep(5 * 60e3);
   }
-  toast("네이버 성인웹툰: 오늘은 못 받았어요", `23시까지 ${runs ? "보충이 끝나지 않아" : "성인 인증이 안 돼서"} ${namesOf(startIds)}는 오늘 못 받았어요. 내일 아침 성인 수집 때 들어가요.`);
+  const why = idleTimeout ? "다른 수집이 23시까지 안 끝나서" : runs ? "보충을 다 못 끝내서" : (verified || fails) ? "수집기가 크롬에서 수집하지 못해서" : "23시까지 성인 인증이 안 돼서";
+  toast("네이버 성인웹툰: 오늘은 못 받았어요", `${why} ${josa(namesOf(left), "은", "는")} 오늘 못 받았어요. 내일 아침 성인 수집 때 들어가요.${laterNote(J)}`);
 }
 
 main().catch(e => { log("오류로 끝남:", (e && e.stack) || e); toast("네이버 성인웹툰: 확인 중 오류", `성인 신작 확인이 오류로 멈췄어요(${first(e)}). scripts/adult_newcheck.log를 봐 주세요.`); });
