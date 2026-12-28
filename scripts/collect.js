@@ -363,8 +363,8 @@ async function collectDetails(existing){
         const d = await getJSON(`https://comic.naver.com/api/article/list/info?titleId=${id}`, `https://comic.naver.com/webtoon/list?titleId=${id}`);
         const tags = d.curationTagList || [];
         const cpName = (d.gfpAdCustomParam||{}).cpName || "";
-        let ep = 0, launch = "";
-        try { const al = await getJSON(`https://comic.naver.com/api/article/list?titleId=${id}&page=1&sort=ASC`, `https://comic.naver.com/webtoon/list?titleId=${id}`); ep = al.totalCount || 0; const first = (al.articleList||[])[0]; launch = first ? (first.serviceDateDescription||"") : ""; } catch(e){}
+        let ep = 0, launch = "", listErr = "";
+        try { const al = await getJSON(`https://comic.naver.com/api/article/list?titleId=${id}&page=1&sort=ASC`, `https://comic.naver.com/webtoon/list?titleId=${id}`); ep = al.totalCount || 0; const first = (al.articleList||[])[0]; launch = first ? (first.serviceDateDescription||"") : ""; } catch(e){ listErr = e.message || ""; }
         details[id] = {
           g: (tags.find(t=>/GENRE/.test(t.curationType))||{}).tagName || "",
           k: tags.filter(t=>t.curationType==="CUSTOM_TAG").map(t=>t.tagName),
@@ -378,6 +378,10 @@ async function collectDetails(existing){
           novel: tags.some(t=>t.curationType==="NOVEL_ORIGIN")
         };
         if(!launch) await setAdultLaunch(id, d);   // 1화 목록이 막힌 성인 신작은 첫날부터 댓글로 런칭일
+        /* 성인 신작은 첫날부터 성인 표시. 예전엔 다음 날 갱신(refresh)에서야 붙어서, 아침 성인 수집(성인 표시 작품만 돎)이 신작을 이틀 놓침(2026-12-28 밸런스 게임).
+           1화 목록 401/403 = 성인(404 = 내려간 작품이라 제외) 또는 18세 이용가. 회차수는 갱신 때처럼 댓글로 추정 */
+        if((/ 40\d$/.test(listErr) && !/ 404$/.test(listErr)) || /18/.test(details[id].age)){ details[id].adult = true;
+          try{ const pe = await probeEpByComments(id); if(pe){ details[id].ep = adultEp(details[id], pe); details[id].cmtNo = pe; } }catch(_){} }
       }catch(e){ /* skip */ }
     }));
     await sleep(50);
