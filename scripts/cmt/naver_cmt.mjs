@@ -103,18 +103,35 @@ function clean(p) {   // 작성자 정보는 여기서 버림
   return { cid: numOf(p.id), text: body, like: NC.likesOf(p), at: p.createdAt ? new Date(p.createdAt).toISOString() : "", best: !!p.isTop };
 }
 
-// 공감순 베스트(최대 15) + 회차 이름
 // 공감순(인기순) 상위 n개 — 댓글 '검색' 주소에 검색어 없이 요청하면 인기순으로 옴(앞 15개 = 네이버 베스트와 같음, 2026-10-12 확인).
-// 요청 1번에 최대 500개. 앱의 공감순 정렬과 같은 목록. 삭제·가림 댓글이 섞여 오므로 조금 넉넉히 받아 자름
+// 앱의 공감순 정렬과 같은 목록. 삭제·가림 댓글이 섞여 오므로 조금 넉넉히(최대 500개) 받아 자름.
+// 요청 1번에 최대 100개(넘으면 400 — 2026-12 확인, 10월엔 500개까지 됐음) → 더 필요하면 응답의 pagination.next 를 cursor 로 넘겨 이어 받는다.
+const POP_PAGE = 100;
 export async function fetchPopular(id, no, n) {
   const want = Math.min(500, Math.max(1, Math.ceil(n * 1.15) + 5));
-  const j = await get(`${NC.CB}/v1/page/${NC.pageId(id, no)}/posts/search?nextSize=${want}`, { comment: true });
-  const r = j.result || {}, out = [];
-  let label = "";
-  for (const p of r.posts || []) { if (!label && p.pageName) label = String(p.pageName).trim(); const c = clean(p); if (c) out.push({ ...c, best: true }); }
-  return { label, comments: out.slice(0, n), total: r.activeRootPostCount ?? null };
+  const url = `${NC.CB}/v1/page/${NC.pageId(id, no)}/posts/search`;
+  const seen = new Set(), out = [];
+  let label = "", total = null, got = 0, cursor = "";
+  while (got < want && out.length < n) {
+    const j = await get(`${url}?nextSize=${Math.min(POP_PAGE, want - got)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { comment: true });
+    const r = j.result || {}, posts = r.posts || [];
+    total ??= r.activeRootPostCount ?? null;
+    for (const p of posts) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      if (!label && p.pageName) label = String(p.pageName).trim();
+      const c = clean(p);
+      if (c) out.push({ ...c, best: true });
+    }
+    got += posts.length;
+    const next = (r.pagination || {}).next;
+    if (!posts.length || !next || next === cursor) break;   // 마지막 쪽
+    cursor = next;
+  }
+  return { label, comments: out.slice(0, n), total };
 }
 
+// 공감순 베스트(최대 15) + 회차 이름
 export async function fetchBest(id, no) {
   const j = await get(`${NC.CB}/v1/page/${NC.pageId(id, no)}/top-recent-posts?topCount=15&recentTopCount=0&pinRepresentation=distinct`, { comment: true });
   const r = j.result || {}, seen = new Set(), out = [];
