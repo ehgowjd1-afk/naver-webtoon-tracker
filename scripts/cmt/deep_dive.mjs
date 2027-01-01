@@ -17,7 +17,7 @@ import { createBatcher, costOf as rawCost } from "./batch.mjs";
 import { parseJson } from "./cmt_ai.mjs";
 
 const SONNET = { model: "claude-sonnet-5-5", effort: "medium" };
-const EST_WORK = 0.11;   // 작품 1개당 예상(시범 실측 0.062 + 독자 분석·근거 번호로 늘어난 몫)
+const EST_WORK = 0.08;   // 작품 1개당 예상(2027-01-01 16작 실측 0.074)
 const PER_EP = 15, MAX_EPS = 60, MIN_REFS = 2;
 const MOCK = !!process.env.CMT_MOCK;
 const STATE = "state/ai_state.json", OUT = "cmt_out";
@@ -33,6 +33,7 @@ for (let i = 2; i < process.argv.length; i++) {
 }
 if (!args.ids.length || args.ids.length > 60 || args.ids.some((x) => !/^\d{3,9}$/.test(x))) throw new Error("--ids 에 작품 번호 1~60개");
 const T_START = Date.now();
+const late = () => Date.now() - T_START > args.waitMin * 0.9 * 60e3;   // 새 일괄을 보내거나 댓글을 더 찾기엔 늦음
 const MONTH = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 7);
 const log = (...a) => console.log(...a);
 const clip = (t, n) => N.cut(String(t).trim().replace(/\s+/g, " "), n);
@@ -126,7 +127,8 @@ function requestText(cm, info, best, num) {
 }
 
 // ---- 사실 확인 ----
-const EST_CHECK = 0.07;   // 작품 1개당 예상
+const EST_CHECK = 0.13;   // 작품 1개당 예상(2027-01-01 16작 실측 0.131)
+const EST_ITEM = 0.0025;  // 판정을 다시 물을 때 칸 1개당 예상(실측 약 0.0014, 작게 나눠 물으면 안내문 몫이 커져 넉넉히)
 const CHECK_SCHEMA = {
   type: "object", additionalProperties: false, required: ["items"],
   properties: { items: { type: "array", items: { type: "object", additionalProperties: false, required: ["k", "facts", "v", "kw", "more", "name", "detail", "react", "line"],
@@ -181,8 +183,10 @@ function checkText(w, second, subset) {
 const state = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
 state.spend ||= {};
 const SPENT0 = state.spend[MONTH] || 0;
-const report = { cost: { deep: 0, check: 0, check2: 0 }, batches: {}, notes: [], tokens: {}, dropped: 0, kept: 0, checkOk: 0, checkFix: 0, checkDrop: 0, checkNeed: 0, flagged: 0 };
-function charge(usd, label) { if (MOCK) return; state.spend[MONTH] = (state.spend[MONTH] || 0) + usd; mkdirSync("state", { recursive: true }); writeFileSync(STATE, JSON.stringify(state, null, 1) + "\n"); log(`  ${label} 비용 $${usd.toFixed(4)} → 이 달 합계 $${state.spend[MONTH].toFixed(2)}`); }
+const report = { cost: { deep: 0, check: 0, check2: 0 }, batches: {}, notes: [], tokens: {}, dropped: 0, kept: 0, checkOk: 0, checkFix: 0, checkDrop: 0, checkMiss: 0, checkAgain: 0, checkNeed: 0, flagged: 0 };
+// 금액이 바뀔 때마다 적어 둠 — 강제로 꺼져도 커밋 단계가 이 파일로 사용액을 남김
+function saveSpend() { mkdirSync(OUT, { recursive: true }); writeFileSync(`${OUT}/spend.json`, JSON.stringify({ month: MONTH, delta: (state.spend[MONTH] || 0) - SPENT0 })); }
+function charge(usd, label) { if (MOCK) return; state.spend[MONTH] = (state.spend[MONTH] || 0) + usd; mkdirSync("state", { recursive: true }); writeFileSync(STATE, JSON.stringify(state, null, 1) + "\n"); saveSpend(); log(`  ${label} 비용 $${usd.toFixed(4)} → 이 달 합계 $${state.spend[MONTH].toFixed(2)}`); }
 const costOf = (m, u) => { const t = (report.tokens[m] ||= { in: 0, out: 0, calls: 0 }); t.in += u.input_tokens || 0; t.out += u.output_tokens || 0; t.calls++; return MOCK ? 0 : rawCost(m, u); };
 function mockAnswer(cid, body) {
   if (cid.startsWith("c-")) return { items: [...body.matchAll(/^(K\d+) /gm)].map((m, i) => ({ k: m[1], facts: "가짜", v: ["ok", "fix", "drop", "need"][i % 4], kw: i % 4 === 3 ? "안경" : "", more: [], name: i % 4 === 1 ? "고친 이름" : "", detail: i % 4 === 1 ? "고친 내용" : "", react: "", line: i % 4 === 1 ? "고친 한 줄" : "" })) };
@@ -261,7 +265,8 @@ try {
     w.items = w.items.filter((it) => {
       if (second && !it.need) return true;   // 두 번째 확인은 불분명했던 칸만
       const x = v.get(it.k);
-      if (!x || x.v === "drop") { report.checkDrop++; return false; }
+      if (!x) { report.checkMiss++; return false; }   // 다시 물어도 판정을 못 받음
+      if (x.v === "drop") { report.checkDrop++; return false; }
       if (x.v === "need") {
         const kw = String(x.kw || "").split(/[,·\s]+/).map((s) => s.trim()).filter(Boolean).slice(0, 3);
         if (second || !kw.length) { report.checkDrop++; return false; }   // 더 찾아봐도 불분명하면 버림
@@ -279,30 +284,59 @@ try {
     });
   };
   // 확인할 칸을 40개씩 나눠 보냄 — 큰 작품은 칸이 150개를 넘어 답이 길어지다 끊겨, 판정을 못 받은 칸이 통째로 버려졌음(2026-10-12 참교육·시든 꽃에 눈물을 등)
-  const CHECK_CHUNK = 40;
+  // 판정이 안 온 칸은 더 작게 나눠 다시 물음 — 답이 끊기지 않았는데도 AI가 40칸 중 앞 1~4칸만 판정하고 끝낸 일이 있었음
+  //   (2027-01-01 '완전무결한 공작님께' 두 번 모두: 강점·특색·한 줄 평이 통째로 빠짐). 다시 묻다 실패해도 이미 받은 판정은 그대로 씀
+  const CHECK_CHUNK = 40, RETRY_CHUNKS = [10, 4];
   const checkStage = async (label, key, list, second) => {
     if (!list.length) return;
-    const reqs = [];
-    for (const w of list) {
-      const todo = w.items.filter((x) => !second || x.need);
-      for (let c = 0; c * CHECK_CHUNK < todo.length; c++) reqs.push({ custom_id: `${second ? "e" : "c"}-${works.indexOf(w)}-${c}`, params: { model: SONNET.model, max_tokens: 32000, system: CHECK_SYSTEM,
-        messages: [{ role: "user", content: checkText(w, second, todo.slice(c * CHECK_CHUNK, (c + 1) * CHECK_CHUNK)) + "\n\n항목마다 판정해 JSON으로 쓰세요." }], output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA }, effort: SONNET.effort } } });
-    }
-    await stage(label, reqs, list.length * (second ? EST_CHECK / 3 : EST_CHECK), key, (res) => {
-        let usd = 0;
-        const verdicts = new Map();   // 작품별로 모든 묶음의 판정을 모은 뒤 한 번에 반영(판정을 못 받은 칸은 버림)
-        for (const [cid, r] of res) {
-          const w = works[Number(cid.split("-")[1])];
-          if (!w) continue;
-          if (!verdicts.has(w)) verdicts.set(w, { items: [] });
-          if (r.type !== "succeeded") { report.notes.push(`${label} 일부 실패 — 그 칸들은 올리지 않음: ${w.cm.title}`); continue; }
-          usd += costOf(SONNET.model, r.message.usage || {});
-          let p; try { p = parseJson(r.message); } catch (e) { report.notes.push(`${label} 일부 해석 실패 — 그 칸들은 올리지 않음: ${w.cm.title}`); continue; }
-          verdicts.get(w).items.push(...(p.items || []));
+    const asked = new Map(list.map((w) => [w, w.items.filter((x) => !second || x.need)]));
+    const got = new Map(list.map((w) => [w, new Map()]));   // 작품별로 모든 묶음의 판정을 모은 뒤 한 번에 반영
+    const missing = (w) => asked.get(w).filter((it) => !got.get(w).has(it.k));
+    const ask = async (lab, k, size, est) => {
+      const reqs = [], sent = new Map();
+      for (const w of list) {
+        const todo = missing(w);
+        for (let c = 0; c * size < todo.length; c++) {
+          const part = todo.slice(c * size, (c + 1) * size), cid = `${second ? "e" : "c"}-${works.indexOf(w)}-${c}`;
+          sent.set(cid, [w, part]);
+          reqs.push({ custom_id: cid, params: { model: SONNET.model, max_tokens: 32000, system: CHECK_SYSTEM,
+            messages: [{ role: "user", content: checkText(w, second, part) + `\n\n위 항목 ${part.length}개(${part.map((it) => it.k).join(", ")})를 하나도 빠뜨리지 말고 모두 판정해 JSON으로 쓰세요.` }], output_config: { format: { type: "json_schema", schema: CHECK_SCHEMA }, effort: SONNET.effort } } });
         }
-        for (const [w, p] of verdicts) applyCheck(w, p, second);
+      }
+      await stage(lab, reqs, est, k, (res) => {
+        let usd = 0;
+        for (const [cid, r] of res) {
+          const [w, part] = sent.get(cid) || [];
+          if (!w) continue;
+          if (r.type !== "succeeded") { log(`  ${lab} 일부 실패: ${w.cm.title} ${part.length}칸`); continue; }
+          usd += costOf(SONNET.model, r.message.usage || {});
+          let p; try { p = parseJson(r.message); } catch (e) { log(`  ${lab} 일부 해석 실패: ${w.cm.title} ${part.length}칸 (${e.message})`); continue; }
+          const ks = new Set(part.map((it) => it.k));
+          let n = 0;
+          for (const x of p.items || []) { const m = String(x.k).match(/K\d+/); if (!m || !ks.has(m[0])) continue; if (!got.get(w).has(m[0])) n++; got.get(w).set(m[0], { ...x, k: m[0] }); }
+          if (n < part.length) log(`  ${lab}: ${w.cm.title} ${part.length}칸 중 ${n}칸만 판정이 옴 (${r.message.stop_reason}, 출력 ${(r.message.usage || {}).output_tokens})`);
+        }
         return usd;
       });
+    };
+    // 첫 확인이 안 되면 올릴 것이 없으니 멈추고, 두 번째 확인(second)이 안 되면 불분명한 칸만 버리고 첫 확인 결과는 살림
+    let ok = true;
+    try { await ask(label, key, CHECK_CHUNK, list.length * (second ? EST_CHECK / 3 : EST_CHECK)); }
+    catch (e) { if (!second) throw e; ok = false; report.notes.push(`${label} 못 함(${e.message}) — 불분명한 칸은 올리지 않음`); }
+    for (const size of ok ? RETRY_CHUNKS : []) {
+      const left = list.reduce((t, w) => t + missing(w).length, 0);
+      if (!left) break;
+      if (late()) { report.notes.push(`${label}: 판정 못 받은 ${left}칸은 시간이 모자라 다시 묻지 않음`); break; }
+      const est = left * EST_ITEM, month = state.spend[MONTH] || 0;
+      if (!MOCK && (month - SPENT0 + est > args.capUsd || month + est > args.limitUsd)) { report.notes.push(`${label}: 판정 못 받은 ${left}칸은 비용 상한 때문에 다시 묻지 않음`); break; }
+      try { await ask(`${label} — 판정 못 받은 ${left}칸 다시`, `${key}-r${size}`, size, est); report.checkAgain += left; }
+      catch (e) { report.notes.push(`${label}: 판정 못 받은 ${left}칸을 다시 묻지 못함(${e.message}) — 받은 판정만 씀`); break; }
+    }
+    for (const w of list) {
+      const n = missing(w).length;
+      if (n) report.notes.push(`${label}: 판정을 못 받아 올리지 않은 칸 ${n}개 — ${w.cm.title}`);
+      applyCheck(w, { items: [...got.get(w).values()] }, second);
+    }
   };
   // 더 찾은 증거: 근거 댓글이 달린 회차의 공감순(인기순) 상위 500개에서 찾을 단어가 든 댓글(공감 순 15개)
   const gather = async (w, list, keyOf) => {
@@ -358,7 +392,12 @@ try {
   }
   await checkStage("사실 확인(Sonnet)", "check", works.filter((w) => w.items && w.items.length), false);
   // 사실 확인 AI가 '불분명'(need)으로 본 칸도 같은 방식으로 더 찾아 한 번 더 확인 → 그래도 불분명하면 버림
-  const needW = works.filter((w) => w.items && w.items.some((it) => it.need));
+  let needW = works.filter((w) => w.items && w.items.some((it) => it.need));
+  if (needW.length && late()) {   // 시간이 모자라면 더 찾지 않고 불분명한 칸만 버림(확인된 칸까지 잃지 않게)
+    for (const w of needW) { const n = w.items.length; w.items = w.items.filter((it) => !it.need); report.checkDrop += n - w.items.length; }
+    report.notes.push("시간이 모자라 불분명한 칸은 더 찾지 않고 버림");
+    needW = [];
+  }
   for (const w of needW) {
     await gather(w, w.items.filter((x) => x.need), (it) => it.need);
     log(`  ${w.cm.title}: 누구 얘기인지 불분명한 칸 ${w.items.filter((x) => x.need).length}개 → 그 회차 공감순 댓글을 더 찾아 다시 확인`);
@@ -390,10 +429,10 @@ try {
 } finally {
   mkdirSync(OUT, { recursive: true });
   writeFileSync(`${OUT}/deep.json`, JSON.stringify({ month: MONTH, mock: MOCK, works: out }));
-  writeFileSync(`${OUT}/spend.json`, JSON.stringify({ month: MONTH, delta: (state.spend[MONTH] || 0) - SPENT0 }));
+  saveSpend();
   const lines = [`## 작품·독자 분석 자세히${MOCK ? " (가짜 답)" : ""}`, `- 작품: ${works.map((w) => w.cm.title).join(", ")}`, `- 네이버 요청 ${N.requests}번`,
-    `- 자세히 쓴 작품 ${Object.keys(out).length}개 · 올린 칸 ${report.kept}개 · 근거 2개 미만이라 버린 칸 ${report.dropped}개 · 사실 확인: 맞음 ${report.checkOk} / 근거대로 고침 ${report.checkFix} / 확인 안 돼 버림 ${report.checkDrop} · 인물·내용이 같은 댓글에 없어 프로그램이 더 찾은 칸 ${report.flagged} · AI가 불분명하다고 해 더 찾은 칸 ${report.checkNeed}`,
-    `- AI 비용 $${(report.cost.deep + report.cost.check + report.cost.check2).toFixed(3)} (자세히 $${report.cost.deep.toFixed(3)} + 사실 확인 $${(report.cost.check + report.cost.check2).toFixed(3)}) / 이 달 합계 $${(state.spend[MONTH] || 0).toFixed(2)}`,
+    `- 자세히 쓴 작품 ${Object.keys(out).length}개 · 올린 칸 ${report.kept}개 · 근거 2개 미만이라 버린 칸 ${report.dropped}개 · 사실 확인: 맞음 ${report.checkOk} / 근거대로 고침 ${report.checkFix} / 확인 안 돼 버림 ${report.checkDrop} / 판정을 못 받아 버림 ${report.checkMiss}(다시 물은 칸 ${report.checkAgain}) · 인물·내용이 같은 댓글에 없어 프로그램이 더 찾은 칸 ${report.flagged} · AI가 불분명하다고 해 더 찾은 칸 ${report.checkNeed}`,
+    `- AI 비용 $${Object.values(report.cost).reduce((a, b) => a + b, 0).toFixed(3)} (자세히 $${report.cost.deep.toFixed(3)} + 사실 확인 $${Object.entries(report.cost).reduce((a, [k, v]) => a + (k === "deep" ? 0 : v), 0).toFixed(3)}) / 이 달 합계 $${(state.spend[MONTH] || 0).toFixed(2)}`,
     `- 토큰: ${Object.entries(report.tokens).map(([m, t]) => `${m} 입력 ${t.in} · 출력 ${t.out} (${t.calls}번)`).join(" / ")}`,
     ...report.notes.map((n) => "- " + n), ...(report.error ? ["- 오류: " + report.error] : [])];
   log(lines.join("\n"));
